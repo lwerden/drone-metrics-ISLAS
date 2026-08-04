@@ -1,0 +1,1522 @@
+---
+title: "Drone-Based Monitoring Metrics for Tropical Forest Restoration"
+subtitle: "Part 1: Variable Selection, Mixed Models, and Monitoring Design"
+author: "Leland Werden"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+# When knitting from scripts/, set root to project dir so relative paths work
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 10,
+  fig.height = 8,
+  dpi = 300
+)
+
+# Load required packages
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(lme4)
+  library(lmerTest)
+  library(emmeans)
+  library(ggdendro)
+  library(patchwork)
+  library(ggpattern)
+  library(viridis)
+  library(scales)
+  library(corrplot)
+  library(MuMIn)
+  library(partR2)
+  library(boot)
+  library(ggtext)
+  library(conflicted)
+})
+
+# Resolve package conflicts
+conflict_prefer("lmer", "lmerTest")
+conflict_prefer("select", "dplyr")
+conflict_prefer("filter", "dplyr")
+conflict_prefer("mutate", "dplyr")
+conflict_prefer("summarise", "dplyr")
+conflict_prefer("intersect", "base")
+conflict_prefer("setdiff", "base")
+conflict_prefer("union", "base")
+conflict_prefer("lag", "dplyr")
+
+set.seed(8675309)
+
+# ---------------------------------------------------------------------------
+# Random-effects structure
+#
+# Each treatment plot is surveyed repeatedly, so a plot-level intercept is
+# required in addition to the site-level one. A site intercept alone imposes a
+# single correlation on every observation at a site, treating repeated measures
+# of the same plot as no more similar than contemporaneous measures of different
+# plots. Defined once here so that every model in this script shares it.
+#
+# Exception: the year-specific models in 4.6 fit a single survey year, where each
+# site x treatment combination appears exactly once. There (1 | site) already is
+# the plot level, and a nested term would be redundant.
+# ---------------------------------------------------------------------------
+RE_TERM <- "(1 | site) + (1 | site:treat)"
+
+fml <- function(lhs, fixed = "treat * year_scaled", re = RE_TERM) {
+  as.formula(paste(lhs, "~", fixed, "+", re))
+}
+
+LMER_CTRL <- lmerControl(optimizer = "bobyqa", calc.derivs = FALSE)
+
+# ---------------------------------------------------------------------------
+# Effect sizes
+#
+# Primary measure is the semi-partial R^2 for the treatment term (partR2;
+# Stoffel et al. 2021), which is defined consistently when several random-effect
+# variance components are present.
+#
+# gen_eta_sq is retained as a sensitivity measure only. It divides an lmerTest
+# Sum Sq (expressed on the residual-variance scale) by the raw total sum of
+# squares of the response, so numerator and denominator are on different scales
+# and the parts do not sum to the whole. Under a single random effect this is
+# immaterial - it ranks metrics identically to a component-based calculation
+# (Spearman rho = 0.99) - but it is sensitive to the random-effects structure,
+# which is why it is not used as the primary measure. Reported alongside the
+# semi-partial R^2 in the supplementary sensitivity table.
+# ---------------------------------------------------------------------------
+gen_eta_sq <- function(mod, term = "treat") {
+  if (inherits(mod, "merMod")) {
+    y <- model.response(model.frame(mod))
+    ss_total <- sum((y - mean(y))^2)
+    a <- anova(mod)
+    return(unname(a[term, "Sum Sq"] / ss_total))
+  }
+  a <- anova(mod)
+  ss <- a[["Sum Sq"]]
+  names(ss) <- rownames(a)
+  unname(ss[term] / sum(ss))
+}
+
+semi_partial_r2 <- function(mod, data, term = "treat") {
+  tryCatch({
+    p <- partR2::partR2(mod, partvars = term, data = data, nboot = NULL)
+    as.numeric(p$R2[p$R2$term == term, "estimate"])
+  }, error = function(e) NA_real_)
+}
+
+# Both measures from a single fit, so they can never drift apart.
+effect_size <- function(mod, data, term = "treat") {
+  list(r2  = semi_partial_r2(mod, data, term),
+       eta = tryCatch(gen_eta_sq(mod, term), error = function(e) NA_real_))
+}
+
+# Create output directories (use project root since root.dir hasn't taken effect yet)
+proj <- rprojroot::find_rstudio_root_file()
+dir.create(file.path(proj, "outputs"), showWarnings = FALSE)
+dir.create(file.path(proj, "outputs/figures"), recursive = TRUE, showWarnings = FALSE)
+```
+
+# 1. Define Starting Variables
+
+```{r define-variables}
+all_predictors <- c(
+ "meanHt", "sdHt", "meanHt_10mEx", "giniHt",
+ "coverOver5m", "coverOver10m", "coverOver15m",
+ "FHD", "simpson", "median_localSD_1m", "median_localSD_5m",
+ "giniLocSD_1m", "giniLocSD_5m", "medianRough", "sdRough", "giniRough"
+)
+
+var2cat <- c(
+ meanHt = "height", meanHt_10mEx = "height", giniHt = "height", sdHt = "height",
+ FHD = "strata", simpson = "strata",
+ coverOver5m = "cover", coverOver10m = "cover", coverOver15m = "cover",
+ giniLocSD_1m = "texture", giniLocSD_5m = "texture",
+ median_localSD_1m = "texture", median_localSD_5m = "texture",
+ medianRough = "texture", sdRough = "texture", giniRough = "texture"
+)
+
+# Category display labels and colors (4 categories)
+cat_labels <- c("height" = "Height", "strata" = "Canopy height stratification", "cover" = "Cover", "texture" = "Texture")
+cat_colors <- c("height" = "#795548", "strata" = "#E65100", "cover" = "#2E7D32", "texture" = "#6A1B9A")
+
+# Helper: create y-axis labels with colored text (ggplot2 4.0 compatible)
+# Returns a list with $labels (named character) and $colors (color vector matching factor order)
+make_cat_labels <- function(metric_order, metric_labels, var2cat, cat_colors, ...) {
+  labs <- sapply(metric_order, function(m) {
+    col <- unname(cat_colors[var2cat[m]])
+    paste0("<span style='color:", col, "; font-size:16pt'>\u25A0</span> ", metric_labels[m])
+  })
+  cols <- sapply(metric_order, function(m) {
+    unname(cat_colors[var2cat[m]])
+  })
+  list(labels = labs, colors = cols)
+}
+
+metric_labels <- c(
+ "meanHt" = "Mean height (m)",
+ "sdHt" = "Height SD (m)",
+ "meanHt_10mEx" = "Mean height > 10 m (m)",
+ "giniHt" = "Height Gini coefficient",
+ "coverOver5m" = "Cover > 5 m (%)",
+ "coverOver10m" = "Cover > 10 m (%)",
+ "coverOver15m" = "Cover > 15 m (%)",
+ "FHD" = "Canopy height entropy",
+ "simpson" = "Simpson's index (CHM)",
+ "median_localSD_1m" = "Median local SD (1 m)",
+ "median_localSD_5m" = "Median local SD (5 m)",
+ "giniLocSD_1m" = "Gini local SD (1 m)",
+ "giniLocSD_5m" = "Gini local SD (5 m)",
+ "medianRough" = "Median roughness",
+ "sdRough" = "Roughness SD",
+ "giniRough" = "Roughness Gini coefficient"
+)
+
+treat_colors <- c("C" = "#fec44f", "I" = "#a1dab4", "P" = "#41b6c4")
+treat_labels <- c("C" = "Natural regeneration", "I" = "Applied nucleation", "P" = "Plantation")
+treatment_colors_named <- c("Natural regeneration" = "#fec44f", "Applied nucleation" = "#a1dab4", "Plantation" = "#41b6c4")
+treat_map <- c("C" = "Natural regeneration", "I" = "Applied nucleation", "P" = "Plantation")
+
+cat("Starting with", length(all_predictors), "predictor variables\n")
+```
+
+# 2. Load Data
+
+```{r load-data}
+df_raw <- read_csv("data/finalResults_clean.csv")
+
+df <- df_raw %>%
+ mutate(
+   treat = factor(treat, levels = c("C", "I", "P")),
+   method = factor(method, levels = c("GPS", "MCC")),
+   year = as.numeric(year),
+   site = as.factor(site)
+ )
+
+all_predictors <- base::intersect(all_predictors, names(df))
+
+df <- df %>%
+ arrange(site, treat, year) %>%
+ group_by(site, treat) %>%
+ mutate(time_index = row_number()) %>%
+ ungroup()
+
+df_gps <- df %>% filter(method == "GPS")
+df_mcc <- df %>% filter(method == "MCC")
+
+cat("GPS (PRIMARY):", nrow(df_gps), "| MCC (supplemental):", nrow(df_mcc), "\n")
+cat("Years:", paste(sort(unique(df$year)), collapse = ", "), "\n")
+cat("Sites:", length(unique(df$site)), "\n")
+```
+
+# 3. Metric Selection
+
+## 3.1 Correlation Clustering
+
+```{r correlation-clustering}
+run_correlation_clustering <- function(data, method_name, height_cutoff = 0.30) {
+ cor_matrix <- data %>%
+   dplyr::select(all_of(all_predictors)) %>%
+   cor(method = "spearman", use = "pairwise.complete.obs")
+
+ dist_matrix <- as.dist(1 - abs(cor_matrix))
+ hc <- hclust(dist_matrix, method = "average")
+ clusters <- cutree(hc, h = height_cutoff)
+
+ list(cor_matrix = cor_matrix, hclust = hc, clusters = clusters, method = method_name)
+}
+
+clust_gps <- run_correlation_clustering(df_gps, "GPS", height_cutoff = 0.30)
+clust_mcc <- run_correlation_clustering(df_mcc, "MCC", height_cutoff = 0.30)
+
+cat("GPS clusters:", max(clust_gps$clusters), "| MCC clusters:", max(clust_mcc$clusters), "\n")
+```
+
+## 3.2 Within-Cluster Selection (Top 2 per Cluster)
+
+```{r within-cluster-selection}
+metric_priority <- tibble(
+ metric = all_predictors,
+ priority = c(1, 2, 3, 4, 1, 2, 3, 1, 2, 2, 2, 3, 3, 2, 2, 4),
+ rationale = c(
+   "Direct, intuitive canopy height measure",
+   "Vertical heterogeneity, common in forestry",
+   "Emergent tree indicator, conditional metric",
+   "Inequality index, less intuitive",
+   "Standard canopy closure threshold",
+   "Mid-canopy closure",
+   "Upper canopy closure, sparse in young forests",
+   "Shannon-based vertical diversity, well-established",
+   "Evenness measure, requires FHD context",
+   "Fine-scale horizontal heterogeneity",
+   "Coarse-scale horizontal heterogeneity",
+   "Gini of local variation, derived metric",
+   "Gini of local variation, derived metric",
+   "Surface roughness, direct texture measure",
+   "Roughness variation, complementary to median",
+   "Gini of roughness, highly derived"
+ )
+)
+
+select_metrics_from_clusters <- function(clusters, method_name, n_per_cluster = 2) {
+ cluster_df <- tibble(
+   metric = names(clusters),
+   cluster = clusters,
+   category = var2cat[names(clusters)]
+ )
+
+ selection_table <- cluster_df %>%
+   left_join(metric_priority %>% dplyr::select(metric, priority), by = "metric")
+
+ selected <- selection_table %>%
+   group_by(cluster) %>%
+   slice_min(priority, n = n_per_cluster, with_ties = FALSE) %>%
+   ungroup()
+
+ list(selection_table = selection_table, selected = selected,
+      selected_metrics = selected$metric, method = method_name)
+}
+
+selection_gps <- select_metrics_from_clusters(clust_gps$clusters, "GPS", n_per_cluster = 2)
+selection_mcc <- select_metrics_from_clusters(clust_mcc$clusters, "MCC", n_per_cluster = 2)
+
+shared_selection <- base::intersect(selection_gps$selected_metrics, selection_mcc$selected_metrics)
+
+# Final selection
+final_selection <- shared_selection
+coverage_check <- tibble(metric = final_selection) %>%
+ mutate(category = var2cat[as.character(metric)]) %>%
+ count(category)
+
+missing_cats <- setdiff(unique(var2cat), coverage_check$category)
+if (length(missing_cats) > 0) {
+ additions <- selection_gps$selection_table %>%
+   filter(category %in% missing_cats) %>%
+   arrange(priority) %>%
+   slice(1) %>%
+   pull(metric)
+ final_selection <- unique(c(final_selection, additions))
+}
+
+
+# Save selection summary
+cat("\nDiagnostics:\n")
+cat("all_predictors:", paste(all_predictors, collapse = ", "), "\n")
+cat("clust_gps$clusters names:", paste(names(clust_gps$clusters), collapse = ", "), "\n")
+cat("Matching:", sum(all_predictors %in% names(clust_gps$clusters)), "of", length(all_predictors), "\n")
+
+selection_summary <- tibble(metric = all_predictors) %>%
+ left_join(tibble(metric = names(clust_gps$clusters), cluster = clust_gps$clusters), by = "metric") %>%
+ left_join(metric_priority, by = "metric") %>%
+ mutate(
+   category = var2cat[as.character(metric)],
+   selected = metric %in% final_selection,
+   selection_status = case_when(
+     selected ~ "Selected",
+     TRUE ~ "Redundant"
+   )
+ )
+
+cat("selection_summary columns:", paste(names(selection_summary), collapse = ", "), "\n")
+cat("selection_summary rows:", nrow(selection_summary), "\n")
+```
+
+# 4. Core Analyses
+
+## 4.1 Mixed-Effects Models with Pairwise Contrasts
+
+```{r mixed-models-pairwise}
+# Fit LMER models and extract pairwise contrasts
+fit_lmer_with_contrasts <- function(data, metrics) {
+
+ results_list <- map(metrics, function(m) {
+   cat("  Fitting model for:", m, "... ")
+
+   if (!m %in% names(data)) {
+     cat("SKIPPED (not in data)\n")
+     return(NULL)
+   }
+
+   d_work <- data %>%
+     mutate(
+       response = .data[[m]],
+       year_scaled = as.numeric(scale(year)),
+       treat = factor(treat, levels = c("C", "I", "P"))
+     ) %>%
+     filter(!is.na(response))
+
+   cat("(n=", nrow(d_work), ") ", sep = "")
+
+   # Fit model. A singular fit here means the plot-level variance component is
+   # estimated at zero, i.e. between-plot variation within a site is negligible
+   # relative to residual variation. That is an interpretable result rather than
+   # a failure, so it is recorded and the fit retained.
+   lmer_fit <- tryCatch(
+     suppressWarnings(lmer(fml("response"), data = d_work, REML = TRUE,
+                           control = LMER_CTRL)),
+     error = function(e) {
+       cat("LMER ERROR:", conditionMessage(e), "\n")
+       NULL
+     })
+
+   if (is.null(lmer_fit)) {
+     cat("FAILED\n")
+     return(NULL)
+   }
+
+   cat("OK\n")
+
+   # Extract basic stats
+   r2_vals <- MuMIn::r.squaredGLMM(lmer_fit)
+
+   # Get ANOVA results
+   anova_res <- anova(lmer_fit)
+
+   # Pairwise contrasts using emmeans
+   emm <- emmeans(lmer_fit, ~ treat)
+   contrasts <- pairs(emm, adjust = "tukey")
+   contrast_df <- as.data.frame(contrasts)
+
+   # Extract slopes
+   p_table <- coef(summary(lmer_fit))
+   beta_C <- ifelse("year_scaled" %in% rownames(p_table), p_table["year_scaled", "Estimate"], NA)
+   p_C <- ifelse("year_scaled" %in% rownames(p_table), p_table["year_scaled", "Pr(>|t|)"], NA)
+
+   beta_I <- beta_C + ifelse("treatI:year_scaled" %in% rownames(p_table),
+                              p_table["treatI:year_scaled", "Estimate"], 0)
+   beta_P <- beta_C + ifelse("treatP:year_scaled" %in% rownames(p_table),
+                              p_table["treatP:year_scaled", "Estimate"], 0)
+
+   list(
+     model = lmer_fit,
+     metric = m,
+     stats = tibble(
+       metric = m,
+       R2m = r2_vals[1, "R2m"],
+       R2c = r2_vals[1, "R2c"],
+       treat_F = anova_res["treat", "F value"],
+       treat_p = anova_res["treat", "Pr(>F)"],
+       year_F = anova_res["year_scaled", "F value"],
+       year_p = anova_res["year_scaled", "Pr(>F)"],
+       beta_C = beta_C, beta_I = beta_I, beta_P = beta_P, p_C = p_C
+     ),
+     contrasts = contrast_df %>% mutate(metric = m),
+     data = d_work
+   )
+ })
+
+ names(results_list) <- metrics
+ results_list <- results_list[!sapply(results_list, is.null)]
+
+ list(
+   models = results_list,
+   stats = bind_rows(map(results_list, "stats")),
+   contrasts = bind_rows(map(results_list, "contrasts"))
+ )
+}
+
+
+lmer_results <- fit_lmer_with_contrasts(df_gps, final_selection)
+
+
+# Check if we have any contrasts before processing
+if (nrow(lmer_results$contrasts) > 0) {
+  # Standardize column names - emmeans can output various names for p-value
+  contrasts_df <- lmer_results$contrasts
+  # Find p-value column (common names: p.value, Pr(>|t|), pr, prob)
+  pval_candidates <- grep("p\\.value|^Pr|^pr|prob", names(contrasts_df), value = TRUE, ignore.case = TRUE)
+  if (length(pval_candidates) > 0) {
+    names(contrasts_df)[names(contrasts_df) == pval_candidates[1]] <- "pval"
+  } else {
+    contrasts_df$pval <- NA_real_
+    warning("No p-value column found in contrasts")
+  }
+
+  contrasts_df %>%
+   mutate(sig = ifelse(pval < 0.05, "*", "")) %>%
+   dplyr::select(metric, contrast, estimate, SE, pval, sig) %>%
+   as.data.frame() %>%
+   head(30) %>%
+   print()
+
+  # Store the standardized version back for use later in script
+  lmer_results$contrasts <- contrasts_df
+} else {
+  warning("No contrasts were generated - check if metrics exist in df_gps")
+  cat("WARNING: No models were successfully fit. Check metric names.\n")
+}
+```
+
+## 4.2 Bootstrap Confidence Intervals on Effect Sizes
+
+```{r bootstrap-ci}
+# Bootstrap function for treatment effect sizes from full repeated measures model
+# Uses treat * year_scaled + (1|site) on full dataset for each metric
+# Resamples sites (cluster bootstrap) to maintain within-site correlation
+bootstrap_eta_sq <- function(data, metrics, n_boot = 1000) {
+
+ cat("Bootstrapping effect sizes from full model (n =", n_boot, ")...\n")
+
+ results <- map_dfr(metrics, function(m) {
+   if (!m %in% names(data)) return(NULL)
+   cat("  Processing:", m, "")
+
+   d_work <- data %>%
+     dplyr::select(site, treat, year, value = all_of(m)) %>%
+     filter(!is.na(value)) %>%
+     mutate(year_scaled = scale(year)[,1])
+
+   # Function to calculate eta-squared for a single bootstrap sample
+   calc_eta_one_boot <- function(d) {
+     # Resample sites with replacement (cluster bootstrap)
+     site_sample <- sample(unique(d$site), size = length(unique(d$site)), replace = TRUE)
+
+     # Create bootstrapped dataset by selecting all observations from sampled sites
+     d_boot <- map_dfr(seq_along(site_sample), function(i) {
+       d %>%
+         filter(site == site_sample[i]) %>%
+         mutate(site = paste0(site, "_", i))
+     })
+
+     # Recalculate year_scaled for bootstrap sample
+     d_boot <- d_boot %>% mutate(year_scaled = scale(year)[,1])
+
+     # Fit full repeated measures model. Resampled sites are renamed site_i above,
+     # so the nested plot term site:treat correctly treats a site drawn twice as
+     # two independent clusters.
+     mod <- suppressWarnings(tryCatch({
+       lmer(fml("value"), data = d_boot, REML = TRUE, control = LMER_CTRL)
+     }, error = function(e) NULL))
+
+     # Accept singular fits - they still give valid fixed effect estimates
+     if (is.null(mod)) return(NA)
+
+     # Semi-partial R^2 for the treatment term (primary measure)
+     semi_partial_r2(mod, d_boot)
+   }
+
+   # Run bootstrap with progress bar
+   boot_values <- numeric(n_boot)
+   progress_interval <- max(1, floor(n_boot / 20))  # Update every 5%
+
+   for (b in seq_len(n_boot)) {
+     boot_values[b] <- calc_eta_one_boot(d_work)
+
+     # Show progress dots every 5%
+     if (b %% progress_interval == 0) {
+       pct <- round(100 * b / n_boot)
+       cat(".")
+       if (pct %% 25 == 0) cat(pct, "%", sep = "")
+     }
+   }
+   cat(" done\n")
+
+   # Remove NA/NaN values from bootstrap results
+   valid_t <- boot_values[!is.na(boot_values) & !is.nan(boot_values)]
+   if (length(valid_t) < n_boot * 0.5) {
+     cat("    Warning:", length(valid_t), "valid bootstrap samples\n")
+   }
+
+   # Calculate CI from valid samples
+   ci <- tryCatch({
+     # Require at least 10 valid resamples before quoting a percentile
+     # interval; fewer than that the quantiles are not meaningful.
+     if (length(valid_t) >= 10) {
+       quantile(valid_t, c(0.025, 0.975))
+     } else {
+       c(NA, NA)
+     }
+   }, error = function(e) c(NA, NA))
+
+   tibble(
+     metric = m,
+     eta_sq = mean(valid_t, na.rm = TRUE),
+     ci_lower = ci[1],
+     ci_upper = ci[2],
+     se = sd(valid_t, na.rm = TRUE)
+   )
+ })
+
+ return(results)
+}
+
+# Run bootstrap for GPS
+boot_results <- bootstrap_eta_sq(df_gps, final_selection, n_boot = 1000)
+
+print(boot_results %>% arrange(desc(eta_sq)))
+
+# Run bootstrap for MCC (needed for Figure 5d)
+boot_mcc <- bootstrap_eta_sq(df_mcc, final_selection, n_boot = 1000)
+print(boot_mcc %>% arrange(desc(eta_sq)))
+```
+
+## 4.2b LOSO Stability (Cross-Site Consistency of Effect Size)
+
+```{r loso-stability}
+# Leave-one-site-out: refit the repeated-measures model dropping each site
+# in turn. Low CV of the 13 resulting eta-squared values indicates an effect
+# that does not depend on any single site. Paired with bootstrap eta-squared
+# as an orthogonal axis for the minimum monitoring set composite score
+# (replaces the previous eta + pct_treatment composite, where both components
+# quantified proportion of variance explained by treatment).
+
+loso_eta_sq <- function(data, metrics) {
+  sites <- sort(unique(as.character(data$site)))
+  cat("LOSO eta-squared across", length(sites), "sites...\n")
+
+  map_dfr(metrics, function(m) {
+    if (!m %in% names(data)) return(NULL)
+
+    d_full <- data %>%
+      dplyr::select(site, treat, year, value = all_of(m)) %>%
+      filter(!is.na(value))
+
+    eta_loso <- map_dbl(sites, function(s) {
+      d_s <- d_full %>% filter(site != s) %>%
+        mutate(year_scaled = scale(year)[, 1])
+      mod <- tryCatch(
+        suppressWarnings(lmer(fml("value"), data = d_s, REML = TRUE,
+                              control = LMER_CTRL)),
+        error = function(e) NULL
+      )
+      if (is.null(mod)) return(NA_real_)
+      semi_partial_r2(mod, d_s)
+    })
+
+    tibble(
+      metric    = m,
+      eta_mean  = mean(eta_loso, na.rm = TRUE),
+      eta_sd    = sd(eta_loso,   na.rm = TRUE),
+      eta_min   = min(eta_loso,  na.rm = TRUE),
+      eta_max   = max(eta_loso,  na.rm = TRUE),
+      cv_loso   = sd(eta_loso, na.rm = TRUE) / mean(eta_loso, na.rm = TRUE),
+      n_sites_ok = sum(!is.na(eta_loso))
+    )
+  })
+}
+
+loso_results <- loso_eta_sq(df_gps, final_selection)
+print(loso_results %>% arrange(cv_loso))
+```
+
+## 4.3 Variance Partitioning
+
+```{r variance-partitioning}
+# NOTE: Variance partitioning uses Type III SS from ML-refitted models.
+# This is an approximation in the mixed-model context.
+# Alternative approaches (e.g., partR2::partR2, Nakagawa & Schielzeth 2013)
+# may yield slightly different proportions but are computationally intensive
+# for bootstrap-based analyses. See Methods text for caveat.
+
+# Partition variance into Treatment, Year, Treatment x Year, Site, Residual
+# Uses full repeated measures model: treat * year_scaled + (1|site)
+partition_variance <- function(data, metrics) {
+ # Variance partitioning using sequential model comparison
+ # This approach properly decomposes variance so components sum to 100%
+
+ results <- map_dfr(metrics, function(m) {
+   if (!m %in% names(data)) return(NULL)
+
+   d_work <- data %>%
+     mutate(
+       response = .data[[m]],
+       year_scaled = scale(year)[,1]
+     ) %>%
+     filter(!is.na(response))
+
+   # Fit full repeated measures model with interaction
+   mod_full <- suppressWarnings(tryCatch({
+     lmer(fml("response"), data = d_work, REML = FALSE, control = LMER_CTRL)
+   }, error = function(e) NULL))
+
+   # A singular fit means one variance component is estimated at zero, which is
+   # informative rather than invalid. Previously such metrics were dropped from
+   # the partition entirely; they are now retained with that component at zero.
+   if (is.null(mod_full)) return(NULL)
+
+   # Variance components. The plot term may be absent from VarCorr if estimated
+   # at exactly zero, so index defensively rather than by position.
+   vc <- as.data.frame(VarCorr(mod_full))
+   pick <- function(g) { v <- vc$vcov[vc$grp == g]; if (length(v)) sum(v) else 0 }
+   site_var  <- pick("site")
+   plot_var  <- pick("site:treat")
+   resid_var <- pick("Residual")
+
+   # Use Type III SS to get relative contributions of fixed effects
+   # These represent the variance explained by each fixed effect
+   anova_res <- tryCatch({
+     anova(mod_full, type = 3)
+   }, error = function(e) NULL)
+
+   if (is.null(anova_res)) return(NULL)
+
+   # Get Sum of Squares for each fixed effect
+   treat_ss <- anova_res["treat", "Sum Sq"]
+   year_ss <- anova_res["year_scaled", "Sum Sq"]
+   interaction_ss <- anova_res["treat:year_scaled", "Sum Sq"]
+
+   # Calculate percentages - these will sum to 100%
+   # Fixed-effect SS are divided by n to put them on the variance-component scale
+   n_obs <- nrow(d_work)
+
+   tibble(
+     metric = m,
+     var_treatment = treat_ss / n_obs,
+     var_year = year_ss / n_obs,
+     var_interaction = interaction_ss / n_obs,
+     var_site = site_var,
+     var_plot = plot_var,
+     var_residual = resid_var,
+     singular = isSingular(mod_full)
+   ) %>%
+     mutate(
+       total_var = var_treatment + var_year + var_interaction +
+                   var_site + var_plot + var_residual,
+       pct_treatment = var_treatment / total_var * 100,
+       pct_year = var_year / total_var * 100,
+       pct_interaction = var_interaction / total_var * 100,
+       pct_site = var_site / total_var * 100,
+       pct_plot = var_plot / total_var * 100,
+       pct_residual = var_residual / total_var * 100
+     )
+ })
+
+ return(results)
+}
+
+var_partition <- partition_variance(df_gps, final_selection)
+
+var_partition %>%
+ dplyr::select(metric, pct_treatment, pct_year, pct_interaction, pct_site, pct_residual) %>%
+ mutate(across(starts_with("pct"), ~round(., 1))) %>%
+ as.data.frame() %>%
+ print()
+
+```
+
+## 4.4 Residual Diagnostics
+
+```{r residual-diagnostics, fig.width=12, fig.height=22}
+# QQ plots and residual-vs-fitted plots for all fitted models
+# Cover metrics (bounded 0-100%) may show boundary effects in residuals
+
+diag_plots <- map(names(lmer_results$models), function(m) {
+  mod <- lmer_results$models[[m]]$model
+  res <- residuals(mod)
+  fitted_vals <- fitted(mod)
+  d_work <- lmer_results$models[[m]]$data
+
+  # QQ plot
+  qq_df <- tibble(
+    theoretical = qqnorm(res, plot.it = FALSE)$x,
+    sample = qqnorm(res, plot.it = FALSE)$y
+  )
+  p_qq <- ggplot(qq_df, aes(x = theoretical, y = sample)) +
+    geom_point(size = 1, alpha = 0.6) +
+    geom_abline(slope = sd(res), intercept = mean(res), color = "red", linetype = "dashed") +
+    labs(title = metric_labels[m], x = "Theoretical quantiles", y = "Sample quantiles") +
+    theme_minimal(base_size = 10) +
+    theme(plot.title = element_text(face = "bold", size = 10))
+
+  # Residual vs fitted, colored by treatment
+  rf_df <- tibble(fitted = fitted_vals, residual = res, treat = d_work$treat)
+  p_rf <- ggplot(rf_df, aes(x = fitted, y = residual, color = treat)) +
+    geom_point(size = 1.5, alpha = 0.6) +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+    geom_smooth(method = "loess", se = FALSE, linewidth = 0.5, color = "black") +
+    scale_color_manual(values = c("C" = "#fec44f", "I" = "#a1dab4", "P" = "#41b6c4"),
+                       labels = c("C" = "Natural regeneration", "I" = "Applied nucleation", "P" = "Plantation")) +
+    labs(title = metric_labels[m], x = "Fitted values", y = "Residuals", color = "Treatment") +
+    theme_minimal(base_size = 10) +
+    theme(plot.title = element_text(face = "bold", size = 10),
+          legend.position = "none")
+
+  list(qq = p_qq, rf = p_rf)
+})
+
+# Arrange as grid: 11 rows x 2 columns (QQ left, residual-vs-fitted right)
+qq_plots <- map(diag_plots, "qq")
+rf_plots <- map(diag_plots, "rf")
+# Show treatment legend on the last residual-vs-fitted panel
+rf_plots[[length(rf_plots)]] <- rf_plots[[length(rf_plots)]] +
+  theme(legend.position = "bottom")
+all_panels <- c(rbind(qq_plots, rf_plots))  # interleave QQ and RF
+
+fig_diagnostics <- wrap_plots(all_panels, ncol = 2) +
+  plot_annotation(
+    title = "Residual diagnostics for all selected metrics",
+    subtitle = "Left: QQ plots | Right: Residual vs. fitted (colored by treatment: NR = yellow, AN = green, PL = blue)",
+    theme = theme(plot.title = element_text(face = "bold", size = 14))
+  )
+
+ggsave("outputs/figures/FigureS3_Residual_Diagnostics.png", fig_diagnostics,
+       width = 12, height = 22, dpi = 300, bg = "white")
+print(fig_diagnostics)
+
+# NOTE: Cover metrics (coverOver5m, coverOver10m, coverOver15m) are bounded
+# at 0-100% and may show non-normal residuals near boundaries. If substantial
+# departures are visible, consider logit transformation or beta regression
+# in future analyses.
+```
+
+## 4.5 Minimum Monitoring Set Analysis
+
+```{r minimum-monitoring-set}
+# Rank metrics and find optimal subset using two orthogonal axes:
+#   1. Effect size magnitude  — bootstrap eta-squared from full repeated
+#      measures model (see §4.2). Answers: "How strongly does this metric
+#      discriminate treatments?"
+#   2. Cross-site stability   — 1 - CV of leave-one-site-out eta-squared
+#      (see §4.2b). Answers: "Does the discrimination depend on any one
+#      site, or does it replicate across the network?"
+#
+# The previous formulation averaged eta-squared with pct_treatment from the
+# variance-partitioning decomposition. Those two quantities are functionally
+# redundant (both encode proportion of variance attributable to treatment),
+# yielding Spearman rho = 1.00 in this dataset. Substituting cross-site
+# stability for the redundant second axis (Spearman rho with eta-squared
+# ≈ 0.68) gives an orthogonal measurement of monitoring quality.
+minimum_monitoring_set <- function(boot_results, loso_results, var_partition, lmer_stats) {
+
+ scoring <- boot_results %>%
+   dplyr::select(metric, eta_sq, ci_lower) %>%
+   left_join(loso_results %>% dplyr::select(metric, cv_loso, eta_min, eta_max),
+             by = "metric") %>%
+   left_join(var_partition %>% dplyr::select(metric, pct_treatment), by = "metric") %>%
+   left_join(lmer_stats %>% dplyr::select(metric, R2m), by = "metric") %>%
+   mutate(
+     category      = var2cat[as.character(metric)],
+     cohens_f      = sqrt(eta_sq / pmax(1 - eta_sq, 0.001)),
+     stability_raw = 1 - cv_loso,
+     # Normalize each axis to 0-1 across the retained metrics
+     norm_eta       = (eta_sq - min(eta_sq, na.rm = TRUE)) /
+                      (max(eta_sq, na.rm = TRUE) - min(eta_sq, na.rm = TRUE)),
+     stability      = (stability_raw - min(stability_raw, na.rm = TRUE)) /
+                      (max(stability_raw, na.rm = TRUE) - min(stability_raw, na.rm = TRUE)),
+     # Two-axis composite: effect size + cross-site stability (equal weight)
+     composite_score = (norm_eta + stability) / 2
+   ) %>%
+   arrange(desc(composite_score))
+
+ # Rank and cumulative tracking
+ scoring <- scoring %>%
+   mutate(rank = row_number()) %>%
+   group_by(rank) %>%
+   mutate(
+     cum_categories = n_distinct(category[1:rank]),
+     cum_eta        = sum(eta_sq[1:rank], na.rm = TRUE),
+     marginal_gain  = ifelse(rank == 1, composite_score,
+                             composite_score - lag(composite_score))
+   ) %>%
+   ungroup()
+
+ # Kneedle / maximum-curvature elbow detection (Satopaa et al. 2011).
+ # Normalizes ranks and scores to [0,1]; finds the point with greatest
+ # perpendicular distance from the line joining first and last points.
+ x_norm <- (scoring$rank - min(scoring$rank)) / (max(scoring$rank) - min(scoring$rank))
+ y_norm <- (scoring$composite_score - min(scoring$composite_score)) /
+           (max(scoring$composite_score) - min(scoring$composite_score))
+ x1 <- x_norm[1]; y1 <- y_norm[1]
+ x2 <- x_norm[nrow(scoring)]; y2 <- y_norm[nrow(scoring)]
+ dist_to_line <- abs((y2 - y1) * x_norm - (x2 - x1) * y_norm + x2 * y1 - y2 * x1) /
+                 sqrt((y2 - y1)^2 + (x2 - x1)^2)
+ optimal_n <- which.max(dist_to_line)
+ if (is.na(optimal_n) | optimal_n < 3) optimal_n <- 3  # Minimum 3 metrics
+
+ list(
+   scoring         = scoring,
+   optimal_n       = optimal_n,
+   recommended_set = scoring$metric[1:optimal_n]
+ )
+}
+
+min_set <- minimum_monitoring_set(boot_results, loso_results, var_partition,
+                                  lmer_results$stats)
+
+
+min_set$scoring %>%
+ dplyr::select(rank, metric, category, composite_score, eta_sq, stability, cv_loso, cohens_f) %>%
+ mutate(across(c(composite_score, eta_sq, stability, cv_loso, cohens_f), ~round(., 3))) %>%
+ as.data.frame() %>%
+ print()
+
+```
+
+## 4.6 Year-Specific Effect Sizes (for heatmap)
+
+```{r yearly-effects}
+# Calculate year-specific effect sizes using mixed models with site random effect
+# This provides consistent methodology with the pairwise contrasts in Panel C
+# Year-specific tests are exploratory. p-values are adjusted for multiple
+# comparisons across the 11 metrics x 4 years = 44 tests within each method,
+# using the Benjamini-Hochberg procedure (column p_value_bh). The raw
+# Satterthwaite p-value is retained as p_value for reference. All downstream
+# significance classification and figure annotation use p_value_bh.
+calc_yearly_effects <- function(data, metrics, method_name) {
+ years <- sort(unique(data$year))
+
+ expand_grid(metric = metrics, year = years) %>%
+   pmap_dfr(function(metric, year) {
+     df_year <- data %>% filter(year == !!year)
+     if (!metric %in% names(df_year)) return(NULL)
+
+     # Check we have enough sites per treatment
+     site_counts <- df_year %>% count(treat)
+     if (any(site_counts$n < 2)) return(NULL)
+
+     tryCatch({
+       # Within a single survey year each site x treatment combination appears
+       # exactly once, so (1 | site) is already the plot level here and no nested
+       # term is required. This is the one model in the script that does not use
+       # RE_TERM, and deliberately so.
+       formula_lmer <- as.formula(paste0("`", metric, "` ~ treat + (1|site)"))
+       mod_lmer <- suppressWarnings(lmer(formula_lmer, data = df_year, REML = TRUE))
+
+       # Get p-value from lmerTest (Satterthwaite approximation)
+       anova_res <- anova(mod_lmer)
+       p_val <- anova_res["treat", "Pr(>F)"]
+
+       es <- effect_size(mod_lmer, df_year)
+       tibble(
+         metric = metric, year = year, method = method_name,
+         eta_sq = es$r2,        # primary measure, retained under this name so
+                                # downstream code and figures need no changes
+         eta_sq_legacy = es$eta, # generalized eta-squared, sensitivity only
+         p_value = p_val
+       )
+     }, error = function(e) NULL)
+   }) %>%
+   # Benjamini-Hochberg across all metric x year tests within this method
+   mutate(p_value_bh = p.adjust(p_value, method = "BH"))
+}
+
+yearly_gps <- calc_yearly_effects(df_gps, final_selection, "GPS")
+yearly_mcc <- calc_yearly_effects(df_mcc, final_selection, "MCC")
+```
+
+## 4.7 Sensitivity Analysis: Clustering Threshold Robustness
+
+```{r sensitivity-analysis}
+# Test robustness of metric selection across different analytical choices.
+# Establishes that the selected set does not depend on the particular
+# correlation cut height or cluster representation setting chosen.
+
+sensitivity_analysis <- function(data, metrics, thresholds = c(0.20, 0.25, 0.30, 0.35, 0.40),
+                                  n_per_cluster_opts = c(1, 2, 3)) {
+
+  results <- expand_grid(
+    threshold = thresholds,
+    n_per_cluster = n_per_cluster_opts
+  ) %>%
+    pmap_dfr(function(threshold, n_per_cluster) {
+
+      # Run clustering at this threshold
+      cor_matrix <- data %>%
+        dplyr::select(all_of(metrics)) %>%
+        cor(method = "spearman", use = "pairwise.complete.obs")
+
+      dist_matrix <- as.dist(1 - abs(cor_matrix))
+      hc <- hclust(dist_matrix, method = "average")
+      clusters <- cutree(hc, h = threshold)
+
+      # Select top n from each cluster
+      cluster_df <- tibble(
+        metric = names(clusters),
+        cluster = clusters
+      ) %>%
+        left_join(metric_priority %>% dplyr::select(metric, priority), by = "metric")
+
+      selected <- cluster_df %>%
+        group_by(cluster) %>%
+        slice_min(priority, n = n_per_cluster, with_ties = FALSE) %>%
+        ungroup() %>%
+        pull(metric)
+
+      tibble(
+        threshold = threshold,
+        n_per_cluster = n_per_cluster,
+        n_clusters = max(clusters),
+        n_selected = length(selected),
+        selected_metrics = list(selected),
+        # Check overlap with our final selection
+        overlap_with_final = sum(selected %in% final_selection),
+        pct_overlap = sum(selected %in% final_selection) / length(final_selection) * 100,
+        # Check category coverage
+        categories_covered = n_distinct(var2cat[selected]),
+        total_categories = n_distinct(var2cat)
+      )
+    })
+
+  return(results)
+}
+
+sens_results <- sensitivity_analysis(df_gps, all_predictors)
+
+sens_results %>%
+  dplyr::select(threshold, n_per_cluster, n_clusters, n_selected, overlap_with_final, pct_overlap) %>%
+  as.data.frame() %>%
+  print()
+
+# Jackknife: leave-one-site-out stability
+jackknife_stability <- function(data, metrics, threshold = 0.30, n_per_cluster = 2) {
+
+  sites <- unique(data$site)
+
+  results <- map_dfr(sites, function(s) {
+    # Exclude one site
+    d_jack <- data %>% filter(site != s)
+
+    # Run clustering
+    cor_matrix <- d_jack %>%
+      dplyr::select(all_of(metrics)) %>%
+      cor(method = "spearman", use = "pairwise.complete.obs")
+
+    dist_matrix <- as.dist(1 - abs(cor_matrix))
+    hc <- hclust(dist_matrix, method = "average")
+    clusters <- cutree(hc, h = threshold)
+
+    # Select metrics
+    cluster_df <- tibble(
+      metric = names(clusters),
+      cluster = clusters
+    ) %>%
+      left_join(metric_priority %>% dplyr::select(metric, priority), by = "metric")
+
+    selected <- cluster_df %>%
+      group_by(cluster) %>%
+      slice_min(priority, n = n_per_cluster, with_ties = FALSE) %>%
+      ungroup() %>%
+      pull(metric)
+
+    tibble(
+      excluded_site = s,
+      selected_metrics = list(selected),
+      n_selected = length(selected),
+      overlap_with_final = sum(selected %in% final_selection)
+    )
+  })
+
+  # Calculate selection frequency across jackknife iterations
+  all_selections <- unlist(results$selected_metrics)
+  selection_freq <- table(all_selections) / length(sites) * 100
+
+  list(
+    site_results = results,
+    selection_frequency = as.data.frame(selection_freq) %>%
+      rename(metric = all_selections, pct_selected = Freq) %>%
+      arrange(desc(pct_selected))
+  )
+}
+
+jack_results <- jackknife_stability(df_gps, all_predictors)
+
+print(jack_results$selection_frequency)
+
+# Summary: which metrics are consistently selected?
+stable_metrics <- jack_results$selection_frequency %>%
+  filter(pct_selected >= 80) %>%
+  pull(metric)
+
+cat("\nStable metrics (selected in >=80% of jackknife iterations):\n")
+cat(paste(stable_metrics, collapse = ", "), "\n")
+
+```
+
+## 4.8 Year-Specific Treatment Discrimination (Heatmap Data)
+
+```{r yearly-discrimination-analysis}
+# Analyze when metrics become discriminating during restoration trajectory
+# Critical for answering: "When should I expect to detect treatment differences?"
+
+yearly_discrimination <- function(gps_data, mcc_data, metrics) {
+
+  # Calculate effect sizes by year for both methods
+  yearly_gps <- calc_yearly_effects(gps_data, metrics, "GPS")
+  yearly_mcc <- calc_yearly_effects(mcc_data, metrics, "MCC")
+
+  yearly_combined <- bind_rows(yearly_gps, yearly_mcc)
+
+  # Classify discrimination strength by year
+  yearly_classified <- yearly_combined %>%
+    mutate(
+      metric_label = metric_labels[as.character(metric)],
+      category = var2cat[as.character(metric)],
+      # Significance uses the BH-adjusted p-value (see 4.6); eta thresholds
+      # follow Olejnik and Algina (2003).
+      discrimination = case_when(
+        eta_sq >= 0.14 & p_value_bh < 0.05 ~ "Strong",
+        eta_sq >= 0.06 & p_value_bh < 0.05 ~ "Moderate",
+        eta_sq >= 0.01 & p_value_bh < 0.05 ~ "Weak",
+        p_value_bh < 0.05 ~ "Significant but small",
+        TRUE ~ "Not significant"
+      ),
+      discrimination_numeric = case_when(
+        discrimination == "Strong" ~ 3,
+        discrimination == "Moderate" ~ 2,
+        discrimination == "Weak" ~ 1,
+        discrimination == "Significant but small" ~ 0.5,
+        TRUE ~ 0
+      )
+    )
+
+  # Summary: when does each metric first show strong discrimination?
+  first_discrimination <- yearly_classified %>%
+    filter(method == "GPS", discrimination %in% c("Strong", "Moderate")) %>%
+    group_by(metric) %>%
+    summarise(
+      first_year_moderate = min(year[discrimination %in% c("Strong", "Moderate")]),
+      first_year_strong = ifelse(any(discrimination == "Strong"),
+                                   min(year[discrimination == "Strong"]), NA),
+      .groups = "drop"
+    ) %>%
+    mutate(metric_label = metric_labels[as.character(metric)])
+
+  # Trajectory classification: improving, stable, or declining discrimination?
+  trajectory <- yearly_classified %>%
+    filter(method == "GPS") %>%
+    group_by(metric) %>%
+    arrange(year) %>%
+    summarise(
+      eta_2013 = eta_sq[year == min(year)],
+      eta_2023 = eta_sq[year == max(year)],
+      eta_change = eta_2023 - eta_2013,
+      trajectory = case_when(
+        eta_change > 0.05 ~ "Improving",
+        eta_change < -0.05 ~ "Declining",
+        TRUE ~ "Stable"
+      ),
+      .groups = "drop"
+    ) %>%
+    mutate(metric_label = metric_labels[as.character(metric)])
+
+  list(
+    yearly_data = yearly_classified,
+    first_discrimination = first_discrimination,
+    trajectory = trajectory
+  )
+}
+
+yearly_discrim <- yearly_discrimination(df_gps, df_mcc, final_selection)
+
+print(as.data.frame(yearly_discrim$first_discrimination))
+
+cat("\nDiscrimination trajectory over time:\n")
+print(as.data.frame(yearly_discrim$trajectory))
+
+```
+
+## 4.9 Monitoring Design Recommendations
+
+```{r monitoring-design-recommendations}
+# ============================================================================
+# 1. MINIMUM PLOTS NEEDED FOR 80% POWER
+# ============================================================================
+#
+# Two approaches:
+# A) Cross-sectional (single timepoint): Simple ANOVA power analysis
+# B) Repeated measures: Account for ICC and multiple timepoints
+#
+# The repeated measures approach is more realistic for monitoring studies
+# ============================================================================
+
+# Power is estimated by simulation rather than by the analytic
+# pwr.anova.test + design-effect route used previously. Two reasons:
+#
+#   1. pwr.anova.test assumes a completely randomized one-way ANOVA on
+#      independent observations. This design is a randomized complete block -
+#      all three treatments occur at every site - measured repeatedly. Site
+#      variance is a block effect that largely cancels from the treatment
+#      contrast rather than inflating it, so the analytic route approximates
+#      poorly in both directions.
+#   2. The effect size feeding the analytic calculation was previously taken
+#      from an unintended one-way ANOVA fallback, because year_scaled was not
+#      constructed in that routine and the mixed model failed silently.
+#
+# Data are generated from each metric's fitted model,
+#     y_ijt = X beta + u_site_i + u_plot_ij + e_ijt,
+# balanced over S sites x 3 treatments x the observed survey times. Power is
+# the proportion of simulated studies in which the Satterthwaite F test for
+# treatment is significant at 0.05. The cross-sectional companion simulates a
+# single survey and tests treat ~ (1 | site).
+
+N_SIM      <- 500
+SITE_COUNTS <- c(3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25)
+YR_LEVELS  <- sort(unique(as.numeric(scale(df_gps$year))))
+
+sim_one_rm <- function(S, p) {
+  g <- expand.grid(site = factor(seq_len(S)),
+                   treat = factor(c("C", "I", "P"), levels = c("C", "I", "P")),
+                   year_scaled = YR_LEVELS, stringsAsFactors = FALSE)
+  X <- model.matrix(~ treat * year_scaled, g)
+  b <- p$beta[colnames(X)]
+  u_site   <- rnorm(S, 0, sqrt(p$s2_site))
+  plot_key <- interaction(g$site, g$treat, drop = TRUE)
+  u_plot   <- rnorm(nlevels(plot_key), 0, sqrt(p$s2_plot))
+  g$y <- as.numeric(X %*% b) + u_site[g$site] + u_plot[plot_key] +
+         rnorm(nrow(g), 0, sqrt(p$s2_res))
+  fit <- tryCatch(suppressWarnings(
+    lmer(fml("y"), data = g, REML = TRUE, control = LMER_CTRL)),
+    error = function(e) NULL)
+  if (is.null(fit)) return(NA_real_)
+  tryCatch(anova(fit)["treat", "Pr(>F)"], error = function(e) NA_real_)
+}
+
+sim_one_cs <- function(S, p) {
+  g <- expand.grid(site = factor(seq_len(S)),
+                   treat = factor(c("C", "I", "P"), levels = c("C", "I", "P")),
+                   stringsAsFactors = FALSE)
+  g$year_scaled <- max(YR_LEVELS)
+  X <- model.matrix(~ treat * year_scaled, g)
+  b <- p$beta[colnames(X)]
+  u_site   <- rnorm(S, 0, sqrt(p$s2_site))
+  plot_key <- interaction(g$site, g$treat, drop = TRUE)
+  u_plot   <- rnorm(nlevels(plot_key), 0, sqrt(p$s2_plot))
+  g$y <- as.numeric(X %*% b) + u_site[g$site] + u_plot[plot_key] +
+         rnorm(nrow(g), 0, sqrt(p$s2_res))
+  fit <- tryCatch(suppressWarnings(
+    lmer(y ~ treat + (1 | site), data = g, REML = TRUE, control = LMER_CTRL)),
+    error = function(e) NULL)
+  if (is.null(fit)) return(NA_real_)
+  tryCatch(anova(fit)["treat", "Pr(>F)"], error = function(e) NA_real_)
+}
+
+min_plots_analysis <- function(data, model_list, metrics, n_timepoints = 4) {
+
+  map_dfr(metrics, function(m) {
+    if (is.null(model_list[[m]])) return(NULL)
+    mod <- model_list[[m]]$model
+
+    vc <- as.data.frame(VarCorr(mod))
+    gv <- function(g) { v <- vc$vcov[vc$grp %in% g]; if (!length(v)) 0 else sum(v) }
+    p <- list(beta = fixef(mod), s2_site = gv("site"),
+              s2_plot = gv("site:treat"), s2_res = gv("Residual"))
+
+    cat("  power simulation:", m, "... ")
+
+    # Power increases monotonically with sample size, so once 80% is reached
+    # there is nothing to learn from larger S. Evaluating the full grid for every
+    # metric would spend most of its time confirming already-adequate power.
+    scan_power <- function(sim_fn) {
+      for (S in SITE_COUNTS) {
+        pw <- mean(replicate(N_SIM, sim_fn(S, p)) < 0.05, na.rm = TRUE)
+        if (!is.na(pw) && pw >= 0.80) return(list(S = S, power = pw))
+      }
+      list(S = NA_integer_, power = pw)
+    }
+
+    rm_res <- scan_power(sim_one_rm)
+    cs_res <- scan_power(sim_one_cs)
+    min_rm <- rm_res$S
+    min_cs <- cs_res$S
+
+    # Power at the two smallest designs, reported regardless of where the
+    # threshold falls, since these are the sample sizes projects actually face.
+    pow_3 <- mean(replicate(N_SIM, sim_one_rm(3, p)) < 0.05, na.rm = TRUE)
+    pow_4 <- mean(replicate(N_SIM, sim_one_rm(4, p)) < 0.05, na.rm = TRUE)
+
+    cat("RM =", ifelse(is.na(min_rm), paste0(">", max(SITE_COUNTS)), min_rm), "\n")
+
+    d_work <- data %>% mutate(response = .data[[m]]) %>% filter(!is.na(response))
+
+    tibble(
+      metric = m,
+      eta_sq = semi_partial_r2(mod, model_list[[m]]$data),
+      cohens_f = NA_real_,   # retained for column compatibility; not used
+      current_sites_per_treat = d_work %>% distinct(site, treat) %>% count(treat) %>%
+                                summarise(n = min(n)) %>% pull(n),
+      current_obs_per_treat = nrow(d_work) / 3,
+      icc = (p$s2_site + p$s2_plot) / (p$s2_site + p$s2_plot + p$s2_res),
+      design_effect = NA_real_,  # retained for column compatibility; not used
+      min_plots_cross_sectional = min_cs,
+      min_plots_repeated_measures = min_rm,
+      power_at_3 = pow_3,
+      power_at_4 = pow_4,
+      max_S_simulated = max(SITE_COUNTS)
+    )
+  })
+}
+
+min_plots <- min_plots_analysis(df_gps, lmer_results$models, final_selection, n_timepoints = 4)
+
+
+min_plots %>%
+  mutate(across(c(eta_sq, cohens_f, icc, design_effect), ~round(., 3))) %>%
+  arrange(min_plots_repeated_measures) %>%
+  dplyr::select(metric, eta_sq, icc, design_effect,
+                min_plots_cross_sectional, min_plots_repeated_measures) %>%
+  as.data.frame() %>%
+  print()
+
+# Summary statistics
+
+```
+
+```{r first-significant-year}
+# ============================================================================
+# 2. FIRST YEAR OF SIGNIFICANT TREATMENT DIFFERENTIATION
+# ============================================================================
+
+first_sig_year <- function(yearly_effects) {
+
+  yearly_effects %>%
+    filter(p_value < 0.05) %>%
+    group_by(metric) %>%
+    summarise(
+      first_sig_year = min(year),
+      years_to_significance = min(year) - 2013,
+      .groups = "drop"
+    ) %>%
+    right_join(
+      tibble(metric = unique(yearly_effects$metric)),
+      by = "metric"
+    ) %>%
+    mutate(
+      first_sig_year = replace_na(first_sig_year, NA_real_),
+      years_to_significance = replace_na(years_to_significance, NA_real_),
+      sig_by_2019 = first_sig_year <= 2019,
+      sig_by_2021 = first_sig_year <= 2021
+    )
+}
+
+first_sig <- first_sig_year(yearly_gps)
+
+first_sig %>%
+  arrange(first_sig_year) %>%
+  as.data.frame() %>%
+  print()
+
+```
+
+```{r measurement-frequency}
+# ============================================================================
+# 3. MEASUREMENT FREQUENCY ANALYSIS
+# ============================================================================
+
+# Compare effect sizes: full series vs triennial vs endpoints only
+# Uses full repeated measures model: treat * year_scaled + (1|site)
+
+frequency_comparison <- function(data, metrics, yearly_effects) {
+
+  # Full: 2013, 2019, 2021, 2023 (what we have - this is baseline)
+  # Triennial: 2013, 2019, 2023
+  # Endpoints only: 2013, 2023
+
+  scenarios <- list(
+    "Full (4 timepoints)" = c(2013, 2019, 2021, 2023),
+    "Triennial" = c(2013, 2019, 2023),
+    "Endpoints only" = c(2013, 2023)
+  )
+
+  results <- map_dfr(names(scenarios), function(scenario_name) {
+    years_subset <- scenarios[[scenario_name]]
+
+    map_dfr(metrics, function(m) {
+      if (!m %in% names(data)) return(NULL)
+
+      d_subset <- data %>%
+        filter(year %in% years_subset) %>%
+        mutate(
+          response = .data[[m]],
+          year_scaled = scale(year)[,1]
+        ) %>%
+        filter(!is.na(response))
+
+      if (nrow(d_subset) < 10) return(NULL)
+
+      # Check we have enough sites
+      n_sites <- length(unique(d_subset$site))
+      if (n_sites < 3) return(NULL)
+
+      # Effect size from the mixed model with the full repeated measures structure
+      mod <- suppressWarnings(tryCatch({
+        lmer(fml("response"), data = d_subset, REML = TRUE, control = LMER_CTRL)
+      }, error = function(e) NULL))
+
+      # Singular fits are retained: under reduced sampling the plot-level variance
+      # is often estimated at zero, and discarding those metrics would silently
+      # drop them from the retention comparison rather than reporting them.
+      if (is.null(mod)) return(NULL)
+
+      eta_sq <- semi_partial_r2(mod, d_subset)
+      if (is.na(eta_sq)) return(NULL)
+
+      # Get p-value from ANOVA
+      anova_res <- anova(mod)
+      p_val <- anova_res["treat", "Pr(>F)"]
+
+      tibble(
+        metric = m,
+        scenario = scenario_name,
+        n_timepoints = length(years_subset),
+        n_obs = nrow(d_subset),
+        eta_sq = eta_sq,
+        p_value = p_val,
+        significant = p_val < 0.05
+      )
+    })
+  })
+
+  # Calculate information loss relative to full series
+  full_effects <- results %>%
+    filter(scenario == "Full (4 timepoints)") %>%
+    dplyr::select(metric, eta_full = eta_sq)
+
+  results <- results %>%
+    left_join(full_effects, by = "metric") %>%
+    mutate(
+      # Cap at 100% - reduced datasets shouldn't show "more" effect than full
+      pct_eta_retained = pmin((eta_sq / eta_full) * 100, 100),
+      info_loss = 100 - pct_eta_retained
+    )
+
+  return(results)
+}
+
+freq_comparison <- frequency_comparison(df_gps, final_selection, yearly_gps)
+
+freq_comparison %>%
+  dplyr::select(metric, scenario, eta_sq, pct_eta_retained, significant) %>%
+  mutate(across(c(eta_sq, pct_eta_retained), ~round(., 1))) %>%
+  pivot_wider(names_from = scenario, values_from = c(eta_sq, pct_eta_retained, significant)) %>%
+  as.data.frame() %>%
+  print()
+
+# Summary by scenario
+freq_summary <- freq_comparison %>%
+  group_by(scenario, n_timepoints) %>%
+  summarise(
+    mean_eta = mean(eta_sq, na.rm = TRUE),
+    mean_pct_retained = mean(pct_eta_retained, na.rm = TRUE),
+    n_significant = sum(significant, na.rm = TRUE),
+    pct_significant = mean(significant, na.rm = TRUE) * 100,
+    .groups = "drop"
+  )
+
+print(as.data.frame(freq_summary))
+
+```
+
+```{r monitoring-recommendations-table}
+# ============================================================================
+# 4. FINAL ACTIONABLE RECOMMENDATIONS TABLE
+# ============================================================================
+
+# Combine all analyses into single recommendation table
+# Use repeated measures estimate (more realistic for monitoring)
+# Use bootstrap effect sizes for consistency with Table S2
+monitoring_recommendations <- min_plots %>%
+  dplyr::select(metric, icc, design_effect,
+                min_plots_cross_sectional, min_plots_repeated_measures) %>%
+  left_join(boot_results %>% dplyr::select(metric, eta_sq), by = "metric") %>%
+  left_join(first_sig %>% dplyr::select(metric, first_sig_year, years_to_significance), by = "metric") %>%
+  left_join(
+    freq_comparison %>%
+      filter(scenario == "Triennial") %>%
+      dplyr::select(metric, triennial_retained = pct_eta_retained, triennial_sig = significant),
+    by = "metric"
+  ) %>%
+  mutate(
+    category = var2cat[as.character(metric)],
+    objective = case_when(
+      category %in% c("height", "cover") ~ "Establishment",
+      TRUE ~ "Structural complexity"
+    ),
+    # Recommended frequency based on info retention
+    recommended_freq = case_when(
+      triennial_retained >= 90 ~ "Triennial (3-4 yr)",
+      triennial_retained >= 75 ~ "Biennial (2 yr)",
+      TRUE ~ "Annual"
+    ),
+    # Priority tier based on kneedle/elbow method (matches Figure 2c)
+    # Metrics in min_set$recommended_set are "Recommended", others are "Supplementary"
+    priority = ifelse(metric %in% min_set$recommended_set, "Recommended", "Supplementary"),
+    metric_label = metric_labels[as.character(metric)]
+  ) %>%
+  arrange(objective, desc(eta_sq))
+
+monitoring_recommendations %>%
+  dplyr::select(
+    Metric = metric_label,
+    Objective = objective,
+    `Effect Size (semi-partial R2)` = eta_sq,
+    `Min Plots (RM)` = min_plots_repeated_measures,
+    `First Sig Year` = first_sig_year,
+    `Rec Frequency` = recommended_freq,
+    Priority = priority
+  ) %>%
+  mutate(`Effect Size (semi-partial R2)` = round(`Effect Size (semi-partial R2)`, 3)) %>%
+  as.data.frame() %>%
+  print()
+
+# Final version created in Tables section of 02_figures.Rmd
+```
+
+
+# 5. Export Results
+
+```{r export}
+cat("\n")
+cat("====================================================================\n")
+cat("                    PAPER 2 ANALYSIS COMPLETE                        \n")
+cat("====================================================================\n")
+cat("\nFINAL SELECTION:", length(final_selection), "metrics\n")
+cat(paste(sort(final_selection), collapse = ", "), "\n")
+cat("\nMINIMUM MONITORING SET:", min_set$optimal_n, "metrics\n")
+cat(paste(min_set$recommended_set, collapse = ", "), "\n")
+cat("\nJACKKNIFE-STABLE METRICS (>=80% selection frequency):\n")
+cat(paste(stable_metrics, collapse = ", "), "\n")
+```
+
+# 6. Save All Results for Figure Script
+
+```{r save-results}
+# Save all analysis results for 02_figures.Rmd
+# This allows figures to be regenerated without re-running models
+analysis_results <- list(
+  # Data
+  df_gps = df_gps,
+  df_mcc = df_mcc,
+  # Metric selection
+  final_selection = final_selection,
+  selection_summary = selection_summary,
+  clust_gps = clust_gps,
+  # Models
+  lmer_results = lmer_results,
+  boot_results = boot_results,
+  boot_mcc = boot_mcc,
+  loso_results = loso_results,
+  # Variance & monitoring design
+  var_partition = var_partition,
+  min_set = min_set,
+  yearly_discrim = yearly_discrim,
+  min_plots = min_plots,
+  freq_comparison = freq_comparison,
+  monitoring_recommendations = monitoring_recommendations,
+  # Sensitivity
+  sens_results = sens_results,
+  # Display variables (needed by figures)
+  var2cat = var2cat,
+  cat_colors = cat_colors,
+  cat_labels = cat_labels,
+  metric_labels = metric_labels,
+  treat_labels = treat_labels,
+  treatment_colors_named = treatment_colors_named,
+  treat_map = treat_map
+)
+saveRDS(analysis_results, "outputs/analysis_results.rds")
+cat("Saved analysis_results.rds to output/\n")
+```
+
+# 7. Session Info
+
+```{r session-info}
+sessionInfo()
+```

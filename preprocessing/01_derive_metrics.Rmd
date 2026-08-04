@@ -1,0 +1,294 @@
+---
+title: "Derivation of structural metrics from canopy height models"
+output: html_document
+---
+
+Computes the 16 candidate structural metrics from the deposited canopy height
+models and writes `data/finalResults_clean.csv`, the input to the statistical
+pipeline in `scripts/`.
+
+Inputs: `data/processed_chms/` (290 GeoTIFFs).
+Output: `data/finalResults_clean.csv`.
+
+output: html_document
+---
+
+# load packages
+
+```{r}
+library(terra)
+library(raster)
+library(tidyverse)
+library(pbapply)
+library(parallel)
+library(e1071)
+library(conflicted)
+
+conflict_prefer("select", "dplyr")
+conflict_prefer("filter", "dplyr")
+conflict_prefer("summarise", "dplyr")
+conflict_prefer("mutate", "dplyr")
+```
+
+# set options for terra
+
+```{r}
+terraOptions(
+  memfrac = 0.6,            # use ~60% of RAM (~10GB on 16GB total)
+  threads = detectCores()-1, # leave one core free for the OS/UI
+  tempdir = "terra_tmp"      # a fast SSD folder you’ve created
+)
+```
+
+
+## Load the canopy height models
+
+The 290 models in `data/processed_chms/` are the corrected, gap-filled surfaces from which every
+metric reported in the paper was computed. Each corresponds to one site, treatment, terrain
+method and survey year.
+
+```{r}
+# CHMs as deposited. Every row of data/finalResults_clean.csv corresponds to
+# exactly one file here (n = 290).
+chm_paths <- list.files("data/processed_chms", pattern = "\\.tif$", full.names = TRUE)
+names(chm_paths) <- sub("\\.tif$", "", basename(chm_paths))
+stopifnot(length(chm_paths) > 0)
+chm_rasters <- lapply(chm_paths, rast)
+```
+
+## Make CHMcalcs function - calculates all the metrics except for the gaps
+
+```{r}
+# Configure terra to use all physical cores internally
+ncores <- parallel::detectCores(logical = FALSE)
+terraOptions(threads = ncores, memfrac = 0.6)
+
+# make the function with added medianRough and median_localSD_{w}m
+CHMcalcs <- function(chm) {
+  chm <- if (is.character(chm)) rast(chm) else chm
+  
+  v <- terra::values(chm)[, 1]
+  v <- v[!is.na(v)]
+  if (length(v) == 0) return(as.list(rep(NA_real_, 107)))  # updated length
+  
+  # --- Vector stats ---
+  minHt  <- min(v);    maxHt <- max(v)
+  meanHt <- mean(v);   sdHt  <- sd(v)
+  p25 <- quantile(v, .25); p50 <- quantile(v, .50)
+  p75 <- quantile(v, .75); p95 <- quantile(v, .95)
+  cvHt <- if (meanHt > 0) sdHt / meanHt else NA_real_
+  
+  # Height strata diversity indices
+  b     <- cut(v, breaks = c(0,2,5,10,20,30,Inf), right = FALSE)
+  prop  <- as.numeric(table(b)/length(v))
+  FHD     <- -sum(prop * log(prop), na.rm = TRUE)  # Shannon/Foliage Height Diversity
+  simpson <-  1 - sum(prop^2, na.rm = TRUE)        # Simpson's diversity index (Gini-Simpson)
+  
+  giniFun <- function(x) {
+    x <- sort(x); n <- length(x)
+    if (n < 2) return(NA_real_)
+    i <- seq_len(n)
+    (2 * sum(i * x) / (n * sum(x))) - ((n + 1) / n)
+  }
+  
+  giniHt  <- giniFun(v)
+  skewHt  <- e1071::skewness(v, na.rm = TRUE)
+  kurtHt  <- e1071::kurtosis(v, na.rm = TRUE)
+  
+  meanHt_5mEx  <- if (any(v >= 5))  mean(v[v >= 5])  else NA_real_
+  meanHt_10mEx <- if (any(v >= 10)) mean(v[v >= 10]) else NA_real_
+  
+  # --- Cover, SD, CV metrics ---
+  thresholds <- c(1, 2, 5, 10, 15, 20)
+  cover <- sapply(thresholds, function(t) mean(v >= t) * 100)
+  names(cover) <- paste0("coverOver", thresholds, "m")
+  
+  sd_cover <- sapply(thresholds, function(t) sd(v >= t) * 100)
+  names(sd_cover) <- paste0("sdCover", thresholds, "m")
+  
+  cv_cover <- mapply(function(c, s) if (c > 0) s / c else NA_real_, cover, sd_cover)
+  names(cv_cover) <- paste0("cvCover", thresholds, "m")
+  
+  gapFrac <- mean(v < 0.5)
+  SCI     <- sdHt * (1 - gapFrac) / meanHt
+  
+  # --- Local SDs, medians, and Ginis ---
+  localSDs <- list()
+  giniLocs <- list()
+  for (sz in c(0.2, 0.5, 1, 3, 5)) {
+    fact <- round(sz / res(chm)[1]); fact <- max(fact, 1)
+    agg  <- terra::aggregate(chm, fact = fact, fun = sd, na.rm = TRUE)
+    vals <- terra::values(agg)[,1]; vals <- vals[!is.na(vals)]
+    
+    localSDs[[paste0("localSD_", sz, "m")]]        <- mean(vals)
+    localSDs[[paste0("median_localSD_", sz, "m")]] <- median(vals)
+    giniLocs[[paste0("giniLocSD_", sz, "m")]]      <- if (length(vals) < 2) NA_real_ else giniFun(vals)
+  }
+  
+  # --- Roughness with median ---
+  rough <- terra::terrain(chm, v = "roughness", neighbors = 8)
+  rf    <- terra::global(rough, fun = c("min", "max", "mean", "sd"), na.rm = TRUE)
+  minRough  <- rf$min;   maxRough  <- rf$max
+  meanRough <- rf$mean;  sdRough   <- rf$sd
+  cvRough   <- if (meanRough > 0) sdRough / meanRough else NA_real_
+  rv        <- terra::values(rough)[,1]; rv <- rv[!is.na(rv)]
+  medianRough <- median(rv)
+  giniRough  <- if (length(rv) < 2) NA_real_ else giniFun(rv)
+  
+  # --- Strata cover (%)
+  strata_0_2    <- mean(v >= 0  & v < 2)  * 100
+  strata_0_5    <- mean(v >= 0  & v < 5)  * 100
+  strata_2_5    <- mean(v >= 2  & v < 5)  * 100
+  strata_5_10   <- mean(v >= 5  & v < 10) * 100
+  strata_10_15  <- mean(v >= 10 & v < 15) * 100
+  strata_15_20  <- mean(v >= 15 & v < 20) * 100
+  strata_20plus <- mean(v >= 20)           * 100
+  
+  # --- Patch metrics for CHM >= 2m ---
+  chm_thresh   <- chm >= 2
+  patch_raster <- terra::patches(chm_thresh, directions = 8)
+  patch_sizes  <- terra::freq(patch_raster)
+  patch_sizes  <- patch_sizes[!is.na(patch_sizes$count), ]
+  patch_count       <- nrow(patch_sizes)
+  mean_patch_size   <- mean(patch_sizes$count)
+  max_patch_size    <- max(patch_sizes$count)
+  total_patch_area  <- sum(patch_sizes$count) * prod(res(chm))
+  
+  # --- Gap fraction (CHM < 5m in patches ≥ 10 m²) ---
+  gap_mask    <- chm < 5
+  gaps        <- terra::patches(gap_mask, directions = 8)
+  gap_freq    <- terra::freq(gaps)
+  gap_freq    <- gap_freq[!is.na(gap_freq$count), ]
+  px_area     <- prod(res(chm))
+  gap_sizes_m2 <- gap_freq$count * px_area
+  large_gaps  <- gap_sizes_m2[gap_sizes_m2 >= 10]
+  gap_area_total     <- sum(large_gaps)
+  gapFraction_5m_10m2 <- gap_area_total / (ncell(chm) * px_area)
+  
+  gap_n_large   <- length(large_gaps)
+  gap_mean_size <- if (length(large_gaps) > 0) mean(large_gaps) else NA_real_
+  gap_max_size  <- if (length(large_gaps) > 0) max(large_gaps)  else NA_real_
+  gap_density   <- gap_n_large / (ncell(chm) * px_area)
+  
+  # --- Assemble all outputs ---
+  out <- c(
+    list(
+      minHt, maxHt, meanHt, sdHt,
+      p25, p50, p75, p95,
+      cvHt, FHD, simpson,
+      meanHt_5mEx, meanHt_10mEx,
+      giniHt, skewHt, kurtHt, SCI
+    ),
+    as.list(cover), as.list(sd_cover), as.list(cv_cover),
+    localSDs, giniLocs,
+    list(
+      minRough, maxRough, meanRough, medianRough, sdRough, cvRough, giniRough,
+      strata_0_2, strata_0_5, strata_2_5, strata_5_10, strata_10_15,
+      strata_15_20, strata_20plus,
+      patch_count, mean_patch_size, max_patch_size, total_patch_area,
+      gapFraction_5m_10m2, gap_n_large, gap_mean_size, gap_max_size, gap_density
+    )
+  )
+  
+  names(out) <- c(
+    "minHt","maxHt","meanHt","sdHt",
+    "p25","p50","p75","p95",
+    "cvHt","FHD","simpson",
+    "meanHt_5mEx","meanHt_10mEx",
+    "giniHt","skewHt","kurtHt","SCI",
+    paste0("coverOver", thresholds, "m"),
+    paste0("sdCover",    thresholds, "m"),
+    paste0("cvCover",    thresholds, "m"),
+    names(localSDs),
+    names(giniLocs),
+    "minRough","maxRough","meanRough","medianRough","sdRough","cvRough","giniRough",
+    "strata_0_2","strata_0_5","strata_2_5","strata_5_10","strata_10_15",
+    "strata_15_20","strata_20plus",
+    "patch_count","mean_patch_size","max_patch_size","total_patch_area",
+    "gapFraction_5m_10m2","gap_n_large","gap_mean_size","gap_max_size","gap_density"
+  )
+  
+  return(out)
+}
+
+# Test:
+res_test <- CHMcalcs(chm_rasters[[1]])
+str(res_test)
+
+```
+
+## apply the function across all rasters
+
+```{r}
+# Batch‐apply CHMcalcs() with a progress bar, preserving the raster name
+results_list <- pblapply(
+  names(chm_rasters),
+  function(nm) {
+    stats <- CHMcalcs(chm_rasters[[nm]])
+    as_tibble(stats) %>% mutate(raster = nm)
+  }
+)
+```
+
+## make the cleaned up df for analysis (finalResults_CHMstats)
+```{r}
+# 1. Combine the list of results into one data.frame
+finalResults_df <- bind_rows(results_list)
+
+# 2. Preserve the full raster name, strip “.tif” and split into metadata columns
+tmp <- finalResults_df %>%
+  mutate(orig_raster = raster) %>%                                 # save full filename
+  mutate(raster      = sub("\\.tif$", "", raster)) %>%             # drop extension
+  separate(
+    raster,
+    into  = c("site", "treat", "method", "year", "month", "modification"),
+    sep   = "_",
+    extra = "merge",
+    fill  = "right"
+  ) %>%
+  mutate(
+    year     = as.integer(year),
+    across(c(site, treat, method, month, modification), as.factor)
+  )
+
+# 3. Build the desired column order: original name, metadata, then everything else
+desired_order <- c(
+  "orig_raster",
+  "site", "treat", "method", "year", "month", "modification",
+  setdiff(names(tmp), c("orig_raster", "site", "treat", "method", "year", "month", "modification"))
+)
+
+# 4. Reorder columns and rename orig_raster back to raster
+finalResults_CHMstats     <- tmp[, desired_order]
+names(finalResults_CHMstats)[1] <- "raster"
+
+# 5. Inspect the first few rows
+head(finalResults_CHMstats)
+
+# 6. Export to CSV
+write_csv(finalResults_CHMstats, "finalResults_CHMstats.csv")
+
+```
+
+## create finalResults_clean with proper types
+```{r}
+finalResults_clean <- finalResults_CHMstats %>%
+  mutate(
+    site         = as.factor(site),
+    treat        = as.factor(treat),
+    method       = as.factor(method),
+    month        = as.factor(month),
+    year         = as.integer(year)
+  ) %>%
+  mutate(
+    across(
+      .cols = -c(raster, site, treat, method, year, month, modification),
+      .fns  = as.numeric
+    )
+  )
+
+# Save cleaned data
+write_csv(finalResults_clean, "data/finalResults_clean.csv")
+saveRDS(finalResults_clean, "data/finalResults_clean.rds")
+cat("Data saved as CSV and RDS (n =", nrow(finalResults_clean), ")\n")
+```

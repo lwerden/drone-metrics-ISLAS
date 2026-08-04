@@ -1,0 +1,17 @@
+Metric,Category,Description,Ecological Interpretation,Reference,Selected
+Canopy height entropy,Canopy height stratification,"Canopy Height Entropy (Shannon entropy of CHM height class distribution; analogue of MacArthur & MacArthur FHD computed from canopy surface, not vertical foliage profile)",Canopy top-of-stand stratification (CHM-based),MacArthur & MacArthur 1961; Almeida et al. 2021,Yes
+Simpson's index (CHM),Canopy height stratification,Simpson's index applied to canopy-surface height strata (CHM-derived; analogue of Simpson diversity computed from top-of-canopy binned heights),Evenness / dominance across CHM height strata,Simpson 1949; Almeida et al. 2021,Yes
+Cover > 5 m (%),Cover,Percentage of plot area with canopy height above 5 m,Mid-canopy closure,Zahawi et al. 2015,Yes
+Mean height (m),Height,Arithmetic mean of all canopy height values within the plot,"Canopy development, biomass proxy",Zahawi et al. 2015; Almeida et al. 2019,Yes
+Height SD (m),Height,"Standard deviation of canopy heights, indicating vertical heterogeneity",Vertical structural complexity,Tamburlin et al. 2021,Yes
+Median local SD (1 m),Texture,Median of local standard deviation calculated in 1 m windows,Intra-crown heterogeneity (fine-scale),Almeida et al. 2019,Yes
+Median local SD (5 m),Texture,Median of local standard deviation calculated in 5 m windows,Canopy patch variation (neighborhood),Almeida et al. 2019,Yes
+Gini local SD (1 m),Texture,Gini coefficient of local SD values at 1 m scale,Inequality of fine-scale texture,Valbuena et al. 2016,Yes
+Gini local SD (5 m),Texture,Gini coefficient of local SD values at 5 m scale,Inequality of patch-scale texture,Valbuena et al. 2016,Yes
+Median roughness,Texture,Median of per-pixel height range within a 3x3 moving window,Surface texture complexity,Zahawi et al. 2015; Ploton et al. 2020,Yes
+Roughness Gini coefficient,Texture,"Gini coefficient of roughness, measuring roughness inequality",Inequality of surface roughness,Valbuena et al. 2016,Yes
+Cover > 10 m (%),Cover,Percentage of plot area with canopy height above 10 m,Upper canopy establishment,Almeida et al. 2021,No
+Cover > 15 m (%),Cover,Percentage of plot area with canopy height above 15 m,Mature forest indicator,Almeida et al. 2021,No
+Mean height > 10 m (m),Height,"Mean height of canopy pixels above 10 m, targeting emergent trees",Emergent tree development,Almeida et al. 2019,No
+Height Gini coefficient,Height,"Gini coefficient of height distribution, measuring inequality","Height inequality, even/uneven structure",Valbuena et al. 2016,No
+Roughness SD,Texture,Standard deviation of surface roughness values,Variation in surface texture,Ploton et al. 2020,No

@@ -1,0 +1,12 @@
+Metric,Category,R²m,R²c,Semi-partial R²,95% CI,Treatment p,Year p,Composite score,Cumulative %,Tier
+Cover > 5 m (%),Cover,0.6,0.85,0.49,"[0.36, 0.64]",< 0.001,< 0.001,1,18.6,Recommended
+Mean height (m),Height,0.58,0.92,0.47,"[0.34, 0.6]",< 0.001,< 0.001,0.97,36.7,Recommended
+Simpson's index (CHM),Canopy height stratification,0.46,0.69,0.46,"[0.26, 0.67]",< 0.001,0.245,0.86,52.6,Recommended
+Canopy height entropy,Canopy height stratification,0.47,0.72,0.46,"[0.26, 0.68]",< 0.001,0.143,0.85,68.5,Recommended
+Median local SD (5 m),Texture,0.18,0.72,0.15,"[0.076, 0.26]",0.009,< 0.001,0.42,76.2,Recommended
+Median local SD (1 m),Texture,0.21,0.61,0.12,"[0.045, 0.22]",0.004,< 0.001,0.31,82,Recommended
+Height SD (m),Height,0.16,0.69,0.18,"[0.073, 0.34]",0.006,0.028,0.29,87.5,Supplementary
+Roughness Gini coefficient,Texture,0.2,0.7,0.21,"[0.046, 0.41]",0.006,0.399,0.27,92.5,Supplementary
+Median roughness,Texture,0.25,0.56,0.1,"[0.029, 0.2]",0.003,< 0.001,0.2,96.2,Supplementary
+Gini local SD (1 m),Texture,0.18,0.68,0.19,"[0.024, 0.4]",0.013,0.180,0.12,98.5,Supplementary
+Gini local SD (5 m),Texture,0.12,0.46,0.092,"[0.02, 0.19]",0.042,0.004,0.08,100,Supplementary

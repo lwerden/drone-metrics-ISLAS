@@ -1,0 +1,6 @@
+*.rds
+.DS_Store
+.Rhistory
+.Rproj.user/
+~$*
+*.html

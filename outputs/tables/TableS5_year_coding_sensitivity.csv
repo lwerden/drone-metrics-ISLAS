@@ -1,0 +1,12 @@
+Metric,Recommended set,"p (treatment), year continuous","p (treatment), year categorical","p (treatment x year), continuous","p (treatment x year), categorical","Treatment R2 (joint), continuous","Treatment R2 (joint), categorical",dAIC (categorical - continuous)
+Cover > 5 m (%),Yes,3.5e-09,3.5e-09,0.0101,0.1371,0.49,0.489,5.9
+Mean height (m),Yes,4.1e-10,3.8e-10,0.0025,0.0394,0.457,0.456,8.4
+Canopy height entropy,Yes,1.8e-07,1.6e-07,0.0273,0.1638,0.464,0.464,7.3
+Simpson's index (CHM),Yes,9.7e-08,8.9e-08,0.0614,0.2371,0.46,0.46,6.4
+Median local SD (1 m),Yes,0.0041,0.0038,0.6315,0.4464,0.104,0.115,-8.6
+Median local SD (5 m),Yes,0.0088,0.0088,0.4742,0.6892,0.127,0.129,2.7
+Height SD (m),No,0.0063,0.0064,0.4549,0.8793,0.154,0.154,10.1
+Median roughness,No,0.0034,0.0030,0.7259,0.6691,0.095,0.104,-3.4
+Gini local SD (1 m),No,0.0126,0.0125,0.1036,0.4052,0.177,0.18,8.2
+Roughness Gini coefficient,No,0.0059,0.0058,0.1667,0.5770,0.2,0.201,10.3
+Gini local SD (5 m),No,0.0423,0.0432,0.1167,0.5648,0.09,0.09,1.8

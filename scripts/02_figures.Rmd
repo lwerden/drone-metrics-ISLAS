@@ -1,0 +1,1709 @@
+---
+title: "Drone-Based Monitoring Metrics for Tropical Forest Restoration"
+subtitle: "Part 2: Figures and Tables"
+author: "Leland Werden"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+# When knitting from scripts/, set root to project dir so relative paths work
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 10,
+  fig.height = 8,
+  dpi = 300
+)
+
+# Load required packages (figures only - no modeling packages needed)
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(patchwork)
+  library(marquee)
+  library(ggrepel)
+  library(viridis)
+  library(scales)
+  library(ggh4x)
+  library(ggdendro)
+  library(dendextend)
+  library(cowplot)
+  library(conflicted)
+})
+
+# Resolve package conflicts
+conflict_prefer("select", "dplyr")
+conflict_prefer("filter", "dplyr")
+conflict_prefer("mutate", "dplyr")
+conflict_prefer("summarise", "dplyr")
+conflict_prefer("intersect", "base")
+conflict_prefer("setdiff", "base")
+conflict_prefer("union", "base")
+conflict_prefer("lag", "dplyr")
+
+set.seed(8675309)
+
+# Create output directories (use project root since root.dir hasn't taken effect yet)
+proj <- rprojroot::find_rstudio_root_file()
+dir.create(file.path(proj, "outputs/figures"), recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(proj, "outputs/tables"), recursive = TRUE, showWarnings = FALSE)
+```
+
+# Load Analysis Results
+
+```{r load-results}
+res <- readRDS("outputs/analysis_results.rds")
+list2env(res, envir = environment())
+cat("Loaded analysis results with", length(names(res)), "objects\n")
+cat("Final selection:", length(final_selection), "metrics\n")
+cat("GPS observations:", nrow(df_gps), "| MCC observations:", nrow(df_mcc), "\n")
+```
+
+# Define Display Variables
+
+```{r define-display-variables}
+# Helper: create y-axis labels with colored square swatch + black text (via marquee)
+# Uses {.#hexcode text} syntax — marquee auto-interprets hex as color
+make_cat_labels <- function(metric_order, metric_labels, var2cat, cat_colors, ...) {
+  labs <- sapply(metric_order, function(m) {
+    col <- unname(cat_colors[var2cat[m]])
+    paste0("{.", col, " \u25A0} ", metric_labels[m])
+  })
+  cols <- sapply(metric_order, function(m) {
+    unname(cat_colors[var2cat[m]])
+  })
+  list(labels = labs, colors = cols)
+}
+
+
+# Map metrics to Figure 1 panel categories
+fig1_category <- c(
+  meanHt = "height", sdHt = "height", meanHt_10mEx = "height", giniHt = "height",
+  FHD = "strata", simpson = "strata",
+  coverOver5m = "cover", coverOver10m = "cover", coverOver15m = "cover",
+  median_localSD_1m = "texture", median_localSD_5m = "texture",
+  giniLocSD_1m = "texture", giniLocSD_5m = "texture",
+  medianRough = "texture", sdRough = "texture", giniRough = "texture"
+)
+```
+
+# Figures
+
+## Figure 1: Structural Surfaces
+
+```{r fig1-structural-surfaces, fig.width=24, fig.height=10}
+library(terra)
+
+# CHM rasters live in parent project (Islas_drone_2024/data/)
+chm_dir <- if (dir.exists("data/chm_fig1")) {
+  "data/chm_fig1"
+} else {
+  "../data/chm_fig1"
+}
+
+chm_files_all <- list(
+ "Natural regeneration_2013" = file.path(chm_dir, "SG_C_GPS_2013_Jul_modified+1215_clean_square.tif"),
+ "Natural regeneration_2023" = file.path(chm_dir, "SG_C_GPS_2023_Feb_modified+16_clean_square.tif"),
+ "Applied nucleation_2013" = file.path(chm_dir, "SG_I_GPS_2013_Jul_modified+1215_clean_square.tif"),
+ "Applied nucleation_2023" = file.path(chm_dir, "SG_I_GPS_2023_Feb_modified+16_clean_square.tif"),
+ "Plantation_2013" = file.path(chm_dir, "SG_P_GPS_2013_Jul_modified+1215_clean_square.tif"),
+ "Plantation_2023" = file.path(chm_dir, "SG_P_GPS_2023_Feb_modified+16_clean_square.tif")
+)
+
+compute_surfaces_with_treatment <- function(chm_path, treatment, year_label) {
+ tryCatch({
+   chm <- rast(chm_path)
+   chm[chm < 0] <- NA
+   chm[chm > 50] <- NA
+
+   height_df <- as.data.frame(chm, xy = TRUE, na.rm = TRUE)
+   colnames(height_df)[3] <- "value"
+   height_df$surface <- "Canopy height"
+
+   cover_rast <- chm > 5
+   cover_df <- as.data.frame(cover_rast, xy = TRUE, na.rm = TRUE)
+   colnames(cover_df)[3] <- "value"
+   cover_df$value <- as.numeric(cover_df$value)
+   cover_df$surface <- "Cover > 5m"
+
+   # Roughness: max inter-cell height difference (matches terra::terrain used in CHMcalcs)
+   rough_rast <- terra::terrain(chm, v = "roughness", neighbors = 8)
+   rough_df <- as.data.frame(rough_rast, xy = TRUE, na.rm = TRUE)
+   colnames(rough_df)[3] <- "value"
+   rough_df$surface <- "Roughness"
+
+   # Height strata - proportion in each height bin (basis for Canopy Height Entropy, Simpson's index (CHM))
+   strata_rast <- chm
+   strata_rast[chm >= 0 & chm < 2] <- 1
+   strata_rast[chm >= 2 & chm < 5] <- 2
+   strata_rast[chm >= 5 & chm < 10] <- 3
+   strata_rast[chm >= 10 & chm < 20] <- 4
+   strata_rast[chm >= 20 & chm < 30] <- 5
+   strata_rast[chm >= 30] <- 6
+   strata_df <- as.data.frame(strata_rast, xy = TRUE, na.rm = TRUE)
+   colnames(strata_df)[3] <- "value"
+   strata_df$surface <- "Canopy height stratification"
+
+   all_surfaces <- bind_rows(height_df, cover_df, rough_df, strata_df)
+   all_surfaces$treatment <- treatment
+   all_surfaces$year <- year_label
+
+   x_range <- max(all_surfaces$x) - min(all_surfaces$x)
+   y_range <- max(all_surfaces$y) - min(all_surfaces$y)
+   max_range <- max(x_range, y_range)
+   all_surfaces$x_norm <- (all_surfaces$x - min(all_surfaces$x)) / max_range
+   all_surfaces$y_norm <- (all_surfaces$y - min(all_surfaces$y)) / max_range
+
+   all_surfaces
+ }, error = function(e) NULL)
+}
+
+cat("Processing CHM files for Figure 1...\n")
+all_surface_data_list <- list()
+
+for (name in names(chm_files_all)) {
+ parts <- strsplit(name, "_")[[1]]
+ treatment <- paste(parts[1:(length(parts)-1)], collapse = " ")
+ year <- parts[length(parts)]
+ all_surface_data_list[[name]] <- compute_surfaces_with_treatment(chm_files_all[[name]], treatment, year)
+}
+
+all_surface_data <- bind_rows(all_surface_data_list)
+
+if (nrow(all_surface_data) > 0) {
+ all_surface_data$treatment <- factor(all_surface_data$treatment,
+                                       levels = c("Plantation", "Applied nucleation", "Natural regeneration"))
+ all_surface_data$surface <- factor(all_surface_data$surface,
+                                     levels = c("Canopy height", "Cover > 5m", "Roughness", "Canopy height stratification"))
+ all_surface_data$year <- factor(all_surface_data$year, levels = c("2013", "2023"))
+
+ # Shared theme elements for consistent sizing
+ base_theme <- theme_minimal(base_size = 12) +
+   theme(
+     axis.text = element_blank(),
+     axis.title = element_blank(),
+     axis.ticks = element_blank(),
+     panel.grid = element_blank(),
+     panel.spacing = unit(0.2, "lines"),
+     strip.text.x = element_text(size = 14, margin = margin(b = 2)),
+     strip.text.y.left = element_text(size = 14, angle = 0, hjust = 1),
+     strip.placement = "outside",
+     plot.title = element_text(size = 14, face = "bold", hjust = 0.5, margin = margin(b = 2)),
+     plot.tag = element_text(size = 20, face = "bold"),
+     legend.position = "bottom",
+     legend.direction = "horizontal",
+     legend.key.width = unit(0.8, "cm"),
+     legend.key.height = unit(0.35, "cm"),
+     legend.title = element_text(size = 11, face = "bold", margin = margin(r = 10)),
+     legend.title.position = "left",
+     legend.text = element_text(size = 10),
+     legend.margin = margin(t = 0),
+     legend.box.margin = margin(t = -5),
+     plot.margin = margin(2, 5, 2, 5)
+   )
+
+ create_surface_plot <- function(surface_name, fill_scale, panel_tag, show_y_labels = FALSE, add_scale_bar = FALSE) {
+   plot_data <- all_surface_data %>% filter(surface == surface_name)
+
+   if (surface_name == "Cover > 5m") {
+     p <- ggplot(plot_data, aes(x = x_norm, y = y_norm, fill = factor(value))) +
+       geom_raster(interpolate = FALSE) +
+       scale_fill_manual(values = c("0" = "#e5f5e0", "1" = "#2E7D32"),
+                         labels = c("\u2264 5m", "> 5m"), name = "Cover") +
+       guides(fill = guide_legend(title.position = "left",
+                                   keywidth = unit(0.5, "cm"),
+                                   keyheight = unit(0.5, "cm")))
+   } else if (surface_name == "Canopy height stratification") {
+     strata_colors <- c("1" = "#FFF3E0", "2" = "#FFE0B2", "3" = "#FFB74D",
+                        "4" = "#F57C00", "5" = "#E65100", "6" = "#BF360C")
+     strata_labels <- c("1" = "0-2m", "2" = "2-5m", "3" = "5-10m",
+                        "4" = "10-20m", "5" = "20-30m", "6" = ">30m")
+     p <- ggplot(plot_data, aes(x = x_norm, y = y_norm, fill = factor(value))) +
+       geom_raster(interpolate = FALSE) +
+       scale_fill_manual(values = strata_colors, labels = strata_labels, name = "Height\nstratum") +
+       guides(fill = guide_legend(title.position = "left", nrow = 2, byrow = TRUE,
+                                   keywidth = unit(0.4, "cm"),
+                                   keyheight = unit(0.4, "cm")))
+   } else {
+     p <- ggplot(plot_data, aes(x = x_norm, y = y_norm, fill = value)) +
+       geom_raster(interpolate = TRUE) + fill_scale
+   }
+
+   p <- p +
+     facet_grid(treatment ~ year, switch = "y") +
+     coord_fixed(ratio = 1, expand = FALSE) +
+     labs(title = surface_name, tag = panel_tag) +
+     base_theme
+
+   if (!show_y_labels) {
+     p <- p + theme(strip.text.y.left = element_blank())
+   }
+
+   if (add_scale_bar) {
+     p <- p +
+       geom_segment(data = data.frame(x_pos = 0.92, y_start = 0.1, y_end = 0.9,
+                                      treatment = factor("Natural regeneration", levels = levels(plot_data$treatment)),
+                                      year = factor("2023", levels = levels(plot_data$year))),
+                    aes(x = x_pos, xend = x_pos, y = y_start, yend = y_end),
+                    color = "white", linewidth = 2.5, arrow = arrow(ends = "both", length = unit(0.15, "cm")),
+                    inherit.aes = FALSE) +
+       geom_text(data = data.frame(text_x = 0.85, text_y = 0.5,
+                                   treatment = factor("Natural regeneration", levels = levels(plot_data$treatment)),
+                                   year = factor("2023", levels = levels(plot_data$year))),
+                 aes(x = text_x, y = text_y), label = "50 m", color = "white", size = 5, fontface = "bold",
+                 hjust = 1, vjust = 0.5, inherit.aes = FALSE)
+   }
+   return(p)
+ }
+
+ rough_max <- quantile(all_surface_data$value[all_surface_data$surface == "Roughness"], 0.99, na.rm = TRUE)
+
+ p_ht <- create_surface_plot("Canopy height",
+   scale_fill_gradientn(colors = c("#EFEBE9", "#D7CCC8", "#A1887F", "#795548", "#5D4037", "#4E342E"),
+                        name = "Height (m)", limits = c(0, 30),
+                        breaks = c(0, 10, 20, 30), na.value = "grey90"),
+   panel_tag = "a", show_y_labels = TRUE) +
+   theme(plot.tag.position = c(0.33, 0.98))
+
+ p_strata <- create_surface_plot("Canopy height stratification", NULL,
+   panel_tag = "b", show_y_labels = FALSE)
+
+ p_cov <- create_surface_plot("Cover > 5m", NULL, panel_tag = "c", show_y_labels = FALSE)
+
+ p_rgh <- create_surface_plot("Roughness",
+   scale_fill_gradientn(colors = c("#F3E5F5", "#CE93D8", "#AB47BC", "#8E24AA", "#6A1B9A", "#4A148C"),
+                        name = "Roughness (m)", limits = c(0, rough_max),
+                        breaks = scales::breaks_pretty(n = 4), na.value = "grey90"),
+   panel_tag = "d", show_y_labels = FALSE, add_scale_bar = TRUE)
+
+ fig1 <- wrap_plots(p_ht, p_strata, p_cov, p_rgh, nrow = 1)
+
+ ggsave("outputs/figures/Figure1_Structural_Surfaces.png", fig1, width = 16, height = 6.2, dpi = 300, bg = "white")
+ print(fig1)
+ cat("-> Figure 1 saved\n")
+}
+```
+
+## Figure 2: Metric Selection & Trajectories
+
+```{r fig2-dendro-heatmap, fig.width=14, fig.height=10}
+# Get hclust object and convert to dendrogram for reordering
+hc <- clust_gps$hclust
+dend <- as.dendrogram(hc)
+
+# Rotate branches to improve label visibility
+dend <- dendextend::rotate(dend, order = rev(labels(dend)))
+
+# Convert back to dendro_data format
+dend_data <- dendro_data(dend, type = "rectangle")
+
+# Create label data with selection status and categories
+label_df <- dend_data$labels %>%
+  mutate(
+    metric = label,
+    selected = label %in% final_selection,
+    category = fig1_category[as.character(label)],
+    label_text = metric_labels[as.character(label)],
+    cluster = clust_gps$clusters[as.character(label)]
+  )
+
+# Calculate cluster label positions
+cluster_label_positions <- label_df %>%
+  group_by(cluster) %>%
+  summarise(x_center = mean(x), .groups = "drop") %>%
+  mutate(
+    y_pos = 0.26,
+    x_center = case_when(
+      cluster == 1 ~ x_center + 0.5,
+      cluster == 2 ~ x_center + 0.25,
+      cluster == 3 ~ x_center + 0.0,
+      cluster == 4 ~ x_center + 0.0,
+      cluster == 5 ~ x_center + 0.0,
+      cluster == 6 ~ x_center + 0.0,
+      cluster == 7 ~ x_center + 0.0,
+      TRUE ~ x_center
+    )
+  )
+
+# Panel A: Dendrogram with colored labels
+legend_data <- label_df %>% distinct(category)
+
+p_dendro <- ggplot() +
+  geom_segment(data = dend_data$segments,
+               aes(x = x, y = y, xend = xend, yend = yend),
+               color = "gray40", linewidth = 0.6) +
+  geom_hline(yintercept = 0.30, linetype = "dashed", color = "#D32F2F", linewidth = 1.2) +
+  annotate("label", x = max(dend_data$segments$x) * 0.85, y = 0.30,
+           label = "Cut height = 0.30", size = 4.5, color = "#D32F2F",
+           fill = "white", label.padding = unit(0.25, "lines"), fontface = "bold") +
+  geom_label(data = cluster_label_positions,
+             aes(x = x_center, y = y_pos, label = cluster),
+             size = 5, fontface = "bold", fill = "white", color = "grey30",
+             label.padding = unit(0.25, "lines"), label.size = 0.3) +
+  geom_text(data = label_df,
+            aes(x = x, y = -0.03, label = label_text, color = category,
+                fontface = ifelse(selected, "bold", "plain")),
+            angle = 40, hjust = 1, vjust = 1, size = 4.2, show.legend = FALSE) +
+  geom_point(data = legend_data, aes(x = 1, y = -999, color = category),
+             shape = 15, size = 5) +
+  geom_point(data = label_df %>% filter(selected),
+             aes(x = x, y = -0.01), shape = 8, size = 2, color = "black") +
+  scale_color_manual(values = cat_colors, name = "Category", labels = cat_labels) +
+  scale_x_continuous(expand = expansion(add = c(1.5, 0.5))) +
+  scale_y_continuous(breaks = seq(0, 1, 0.2), expand = expansion(mult = c(0.35, 0.05))) +
+  coord_cartesian(ylim = c(0, NA), clip = "off") +
+  labs(x = NULL, y = "Distance (1 - |correlation|)", tag = "a") +
+  theme_minimal(base_size = 11) +
+  theme(
+    axis.text.x = element_blank(),
+    axis.text.y = element_text(size = 12),
+    axis.title.y = element_text(size = 13),
+    axis.ticks.x = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    plot.tag = element_text(size = 18, face = "bold"),
+    legend.position = "none",
+    plot.margin = margin(t = 5, r = 10, b = 50, l = 30)
+  )
+
+# Panel B: Selection by Cluster Bar Chart
+cluster_selection_data <- tibble(
+  metric = names(clust_gps$clusters),
+  cluster = clust_gps$clusters,
+  category = fig1_category[names(clust_gps$clusters)],
+  selected = names(clust_gps$clusters) %in% final_selection
+) %>%
+  mutate(category_display = case_when(
+    category == "height" ~ "Height",
+    category == "strata" ~ "Canopy height stratification",
+    category == "cover" ~ "Cover",
+    category == "texture" ~ "Texture",
+    TRUE ~ category
+  ))
+
+cluster_summary <- cluster_selection_data %>%
+  group_by(cluster) %>%
+  summarise(
+    total = n(),
+    n_selected = sum(selected),
+    n_not_selected = total - n_selected,
+    categories = paste(unique(category_display), collapse = ", "),
+    .groups = "drop"
+  ) %>%
+  mutate(selection_label = paste0(n_selected, "/", total))
+
+cluster_metric_data <- cluster_selection_data %>%
+  mutate(
+    selection_status = ifelse(selected, "Selected", "Not selected"),
+    fill_label = paste(category_display, selection_status, sep = "_"),
+    n = 1
+  )
+
+fill_colors <- c(
+  "Height_Selected" = "#795548",
+  "Height_Not selected" = alpha("#795548", 0.3),
+  "Canopy height stratification_Selected" = "#E65100",
+  "Canopy height stratification_Not selected" = alpha("#E65100", 0.3),
+  "Cover_Selected" = "#2E7D32",
+  "Cover_Not selected" = alpha("#2E7D32", 0.3),
+  "Texture_Selected" = "#6A1B9A",
+  "Texture_Not selected" = alpha("#6A1B9A", 0.3)
+)
+
+cluster_metric_data <- cluster_metric_data %>%
+  mutate(fill_label = factor(fill_label, levels = names(fill_colors)))
+
+p_selection_bars <- ggplot(cluster_metric_data,
+                           aes(x = factor(cluster), y = n, fill = fill_label)) +
+  geom_bar(stat = "identity", color = "white", linewidth = 0.4) +
+  geom_text(data = cluster_summary,
+            aes(x = factor(cluster), y = total + 0.15, label = selection_label, fill = NULL),
+            size = 4.5, fontface = "bold", color = "grey20") +
+  scale_fill_manual(values = fill_colors,
+                    name = "Category",
+                    breaks = c("Height_Selected", "Canopy height stratification_Selected",
+                              "Cover_Selected", "Texture_Selected"),
+                    labels = c("Height", "Canopy height stratification", "Cover", "Texture")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(x = "Cluster", y = "Number of metrics", tag = "b") +
+  theme_minimal(base_size = 11) +
+  theme(
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(size = 12),
+    axis.title = element_text(size = 13),
+    plot.tag = element_text(size = 18, face = "bold"),
+    legend.position = "none",
+    plot.margin = margin(t = 10, r = 10, b = 5, l = 10)
+  )
+
+# Panel C: Minimum Monitoring Set - Cumulative Information Curve
+min_set_plot_fig2 <- min_set$scoring %>%
+  mutate(
+    metric_label = metric_labels[as.character(metric)],
+    in_optimal = rank <= min_set$optimal_n,
+    category_display = case_when(
+      category == "height" ~ "Height",
+      category == "strata" ~ "Canopy height stratification",
+      category == "cover" ~ "Cover",
+      category == "texture" ~ "Texture",
+      TRUE ~ category
+    )
+  )
+
+min_set_plot_fig2 <- min_set_plot_fig2 %>%
+  mutate(
+    cum_score = cumsum(composite_score) / sum(composite_score) * 100,
+    nudge_direction = case_when(
+      metric == "simpson" ~ -1,
+      metric == "FHD" ~ -1,
+      metric == "coverOver5m" ~ -1,
+      metric == "giniLocSD_5m" ~ -1,
+      metric == "meanHt" ~ 1,
+      rank %% 2 == 1 ~ -1,
+      TRUE ~ 1
+    ),
+    nudge_mult = case_when(
+      metric == "simpson" ~ 1.5,
+      metric == "FHD" ~ 1.5,
+      metric == "coverOver5m" ~ 1.2,
+      metric == "giniLocSD_5m" ~ 0.8,
+      metric == "meanHt" ~ 1.0,
+      TRUE ~ 1.0
+    )
+  )
+
+cat_colors_fig2c <- c("Height" = "#795548", "Canopy height stratification" = "#E65100",
+                      "Cover" = "#2E7D32", "Texture" = "#6A1B9A")
+
+min_set_plot_fig2 <- min_set_plot_fig2 %>%
+  mutate(
+    status = factor(ifelse(rank <= min_set$optimal_n, "Recommended", "Supplementary"),
+                    levels = c("Recommended", "Supplementary"))
+  )
+
+# Elbow point annotation: vertical line at the kneedle breakpoint
+elbow_rank <- min_set$optimal_n
+elbow_cum <- min_set_plot_fig2$cum_score[elbow_rank]
+
+p_minset_curve <- ggplot(min_set_plot_fig2, aes(x = rank, y = cum_score)) +
+  geom_line(linewidth = 1, color = "grey40") +
+  geom_point(data = filter(min_set_plot_fig2, status == "Supplementary"),
+             aes(color = category_display), shape = 22, fill = "white",
+             size = 4, stroke = 1.2) +
+  geom_point(data = filter(min_set_plot_fig2, status == "Recommended"),
+             aes(fill = category_display), shape = 21, color = "black",
+             size = 4, stroke = 1.2) +
+  geom_vline(xintercept = elbow_rank + 0.5, linetype = "dashed",
+             color = "#B71C1C", linewidth = 0.8) +
+  annotate("text", x = elbow_rank + 0.7, y = 40,
+           label = "Elbow point",
+           hjust = 0, size = 4, color = "#B71C1C", fontface = "bold") +
+  annotate("rect", xmin = 0.5, xmax = 3.3, ymin = 101, ymax = 114,
+           fill = "white", color = "grey60", linewidth = 0.4) +
+  annotate("point", x = 0.8, y = 110, shape = 21, size = 3.5, fill = "grey50", color = "black", stroke = 1) +
+  annotate("text", x = 1.15, y = 110, label = "Recommended", hjust = 0, size = 3.2) +
+  annotate("point", x = 0.8, y = 104, shape = 22, size = 3.5, fill = "white", color = "grey50", stroke = 1) +
+  annotate("text", x = 1.15, y = 104, label = "Supplementary", hjust = 0, size = 3.2) +
+  geom_text_repel(aes(label = metric_label),
+                  size = 3, max.overlaps = Inf,
+                  box.padding = 0.6, point.padding = 1.0, segment.color = "grey50",
+                  min.segment.length = 0.1, force = 12, force_pull = 0.1,
+                  nudge_x = case_when(
+                    min_set_plot_fig2$metric == "simpson" ~ 1.5,
+                    min_set_plot_fig2$metric == "FHD" ~ 0,
+                    min_set_plot_fig2$metric == "coverOver5m" ~ 0.8,
+                    min_set_plot_fig2$metric == "meanHt" ~ 0.8,
+                    TRUE ~ 0.8
+                  ),
+                  nudge_y = min_set_plot_fig2$nudge_direction * min_set_plot_fig2$nudge_mult * 12,
+                  direction = "both", seed = 42) +
+  scale_fill_manual(values = cat_colors_fig2c, guide = "none") +
+  scale_color_manual(values = cat_colors_fig2c, guide = "none") +
+  scale_x_continuous(breaks = seq(2, nrow(min_set_plot_fig2), by = 2),
+                     expand = expansion(mult = c(0.02, 0.02))) +
+  scale_y_continuous(limits = c(0, 115), breaks = seq(0, 100, 25),
+                     expand = expansion(mult = c(0, 0.02))) +
+  labs(x = "Number of metrics (ranked)", y = "Cumulative composite score (%)", tag = "c") +
+  theme_bw(base_size = 11) +
+  theme(
+    legend.position = c(0.01, .99),
+    legend.justification = c(0, 1),
+    legend.background = element_rect(fill = "white", color = "grey80", linewidth = 0.3),
+    legend.title = element_text(face = "bold", size = 10),
+    legend.text = element_text(size = 9),
+    legend.key.size = unit(0.4, "cm"),
+    legend.box = "vertical",
+    legend.spacing.y = unit(0.1, "cm"),
+    legend.margin = margin(t = 3, r = 5, b = 3, l = 5),
+    axis.text = element_text(size = 12),
+    axis.title = element_text(size = 13),
+    plot.tag = element_text(size = 18, face = "bold"),
+    plot.margin = margin(t = 10, r = 10, b = 5, l = 10),
+    panel.grid.minor = element_blank()
+  ) +
+  guides(fill = "none", color = "none")
+
+# Category legend (Canopy height stratification is the longest label;
+# Cover / Texture pushed right to avoid overlap)
+p_cat_legend <- ggplot() +
+  annotate("text", x = 0.0, y = 0, label = "Category:", fontface = "bold",
+           size = 5, hjust = 1) +
+  # Height
+  geom_point(aes(x = 0.18, y = 0), shape = 22, size = 5, fill = "#795548", color = "black", stroke = 0.5) +
+  annotate("text", x = 0.35, y = 0, label = "Height", size = 4.5, hjust = 0) +
+  # Canopy height stratification (longer label — moved left a touch)
+  geom_point(aes(x = 1.05, y = 0), shape = 22, size = 5, fill = "#E65100", color = "black", stroke = 0.5) +
+  annotate("text", x = 1.22, y = 0, label = "Canopy height stratification", size = 4.5, hjust = 0) +
+  # Cover (pushed right to clear the longer strata label)
+  geom_point(aes(x = 3.55, y = 0), shape = 22, size = 5, fill = "#2E7D32", color = "black", stroke = 0.5) +
+  annotate("text", x = 3.72, y = 0, label = "Cover", size = 4.5, hjust = 0) +
+  # Texture
+  geom_point(aes(x = 4.38, y = 0), shape = 22, size = 5, fill = "#6A1B9A", color = "black", stroke = 0.5) +
+  annotate("text", x = 4.55, y = 0, label = "Texture", size = 4.5, hjust = 0) +
+  coord_fixed(ratio = 1, xlim = c(-0.5, 5.8), ylim = c(-0.2, 0.2), clip = "off") +
+  theme_void() +
+  theme(plot.margin = margin(t = 20, b = 5))
+
+# Combine
+bottom_row <- (p_selection_bars + theme(plot.margin = margin(t = 5, r = 5, b = 0, l = 5))) |
+              (p_minset_curve + theme(plot.margin = margin(t = 5, r = 5, b = 0, l = 5)))
+
+fig2 <- (p_dendro + theme(plot.margin = margin(t = 5, r = 5, b = 30, l = 5))) /
+                bottom_row /
+                p_cat_legend +
+  plot_layout(heights = c(1.3, 1, 0.12))
+
+ggsave("outputs/figures/Figure2_DendroSelection.png", fig2,
+       width = 14, height = 11.5, dpi = 300, bg = "white")
+print(fig2)
+```
+
+## Figure S1: Correlation Heatmap (Supplemental)
+
+```{r figS1-correlation-heatmap, fig.width=10, fig.height=10}
+dend_order <- clust_gps$hclust$labels[clust_gps$hclust$order]
+cor_mat_dend <- clust_gps$cor_matrix[dend_order, dend_order]
+
+heatmap_data_dend <- as.data.frame(cor_mat_dend) %>%
+  mutate(metric1 = factor(rownames(.), levels = dend_order)) %>%
+  pivot_longer(cols = -metric1, names_to = "metric2", values_to = "correlation") %>%
+  mutate(
+    metric2 = factor(metric2, levels = dend_order),
+    metric1_label = metric_labels[as.character(metric1)],
+    metric2_label = metric_labels[as.character(metric2)],
+    metric1_selected = metric1 %in% final_selection,
+    metric2_selected = metric2 %in% final_selection
+  )
+
+axis_labels_dend <- sapply(dend_order, function(m) {
+  lab <- metric_labels[m]
+  if (m %in% final_selection) {
+    paste0("bold(\"", lab, "\")")
+  } else {
+    paste0("\"", lab, "\"")
+  }
+})
+
+p_heatmap_supp <- ggplot(heatmap_data_dend, aes(x = metric2, y = metric1, fill = correlation)) +
+  geom_tile(color = "white", linewidth = 0.3) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
+                       limits = c(-1, 1), name = "Spearman\ncorrelation") +
+  scale_x_discrete(labels = parse(text = axis_labels_dend)) +
+  scale_y_discrete(labels = parse(text = axis_labels_dend)) +
+  labs(x = NULL, y = NULL) +
+  coord_fixed() +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1, size = 11),
+    axis.text.y = element_text(size = 11),
+    legend.position = "right",
+    legend.title = element_text(face = "bold"),
+    panel.grid = element_blank()
+  )
+
+ggsave("outputs/figures/FigureS2_Correlation_Heatmap.png", p_heatmap_supp,
+       width = 10, height = 10, dpi = 300, bg = "white")
+print(p_heatmap_supp)
+```
+
+## LMER Data Prep
+
+```{r lmer-data-prep}
+# Compute metric_order_fig3 -- needed by MCC comparison figure
+sig_info <- lmer_results$stats %>%
+  filter(metric %in% final_selection) %>%
+  mutate(
+    metric_label = metric_labels[as.character(metric)],
+    category = fig1_category[as.character(metric)]
+  )
+
+metric_order_fig3 <- sig_info %>%
+  arrange(factor(category, levels = c("height", "strata", "cover", "texture")), desc(R2m)) %>%
+  pull(metric_label)
+```
+
+## Figure 4: Treatment Discrimination & Robustness
+
+```{r fig4-discrimination-robustness, fig.width=14, fig.height=12}
+# Panel A: Year-specific eta-squared HEATMAP
+heatmap_data <- yearly_discrim$yearly_data %>%
+  filter(method == "GPS") %>%
+  filter(!is.na(eta_sq)) %>%
+  mutate(
+    # Benjamini-Hochberg adjusted across the 44 metric x year tests (see 01_analysis 4.6)
+    sig_label = case_when(
+      p_value_bh < 0.001 ~ "***",
+      p_value_bh < 0.01 ~ "**",
+      p_value_bh < 0.05 ~ "*",
+      TRUE ~ ""
+    )
+  )
+
+# Composite-rank ordering: used consistently across Fig 4a, 4b, 5a, 5c.
+# Recommended metrics at top, supplementary below, all by descending composite score.
+metric_order_composite <- min_set$scoring %>%
+  dplyr::arrange(rank) %>%
+  dplyr::pull(metric)
+
+# Variance partition (normalized) — needed by Fig 5a
+var_partition_norm <- var_partition %>%
+  # pct_plot must be included: omitting it and renormalizing the remainder
+  # inflates every other component. See 01_analysis section 4.3.
+  dplyr::select(metric, pct_treatment, pct_year, pct_interaction, pct_site,
+                pct_plot, pct_residual) %>%
+  rowwise() %>%
+  mutate(
+    total_pct = sum(c_across(starts_with("pct_")), na.rm = TRUE),
+    across(starts_with("pct_"), ~ . / total_pct * 100)
+  ) %>%
+  ungroup() %>%
+  dplyr::select(-total_pct)
+
+# Panel A heatmap: use composite rank (lowest rank at bottom for coord_flip)
+metric_order_heatmap <- rev(metric_order_composite)
+
+# Create y-axis labels with colored text
+cat_labels_heatmap <- make_cat_labels(metric_order_heatmap, metric_labels, var2cat, cat_colors)
+heatmap_data$metric_label <- factor(cat_labels_heatmap$labels[heatmap_data$metric],
+                                     levels = cat_labels_heatmap$labels[metric_order_heatmap])
+
+eta_max <- max(heatmap_data$eta_sq, na.rm = TRUE)
+eta_breaks <- seq(0, ceiling(eta_max / 0.2) * 0.2, by = 0.2)
+
+n_metrics_heatmap <- length(unique(heatmap_data$metric_label))
+
+# NOTE: x/y swapped + coord_flip() + theme_bw() workaround for element_marquee()
+# bug in ggplot2 4.0.2.9000 — marquee only renders via coord_flip + non-minimal theme
+p_heatmap <- ggplot(heatmap_data, aes(x = metric_label, y = factor(year), fill = eta_sq)) +
+  geom_tile(color = "white", linewidth = 0.5, height = 0.9) +
+  geom_text(aes(label = sig_label), color = "white", size = 7, fontface = "bold", vjust = 0.5) +
+  scale_fill_gradientn(
+    colors = c("#FFFFFF", "#F8BBD0", "#FF69B4", "#C2185B", "#880E4F"),
+    name = expression("Semi-partial " * R^2),
+    limits = c(0, max(eta_breaks)),
+    breaks = eta_breaks
+  ) +
+  annotate("label", x = n_metrics_heatmap + 1.2, y = 1, label = "First\nmeasurement",
+           size = 3.5, fontface = "bold", hjust = 0.5, lineheight = 0.9,
+           fill = "black", color = "white", label.size = 0, label.r = unit(0.3, "lines")) +
+  annotate("segment", x = n_metrics_heatmap + 0.7, xend = n_metrics_heatmap + 0.55,
+           y = 1, yend = 1, linewidth = 0.5) +
+  annotate("label", x = n_metrics_heatmap + 1.2, y = 3, label = "Six to ten\nyears later",
+           size = 3.5, fontface = "bold", hjust = 0.5, lineheight = 0.9,
+           fill = "black", color = "white", label.size = 0, label.r = unit(0.3, "lines")) +
+  annotate("segment", x = n_metrics_heatmap + 0.7, xend = n_metrics_heatmap + 0.7,
+           y = 2, yend = 4, linewidth = 0.5) +
+  annotate("segment", x = n_metrics_heatmap + 0.7, xend = n_metrics_heatmap + 0.55,
+           y = 2, yend = 2, linewidth = 0.5) +
+  annotate("segment", x = n_metrics_heatmap + 0.7, xend = n_metrics_heatmap + 0.55,
+           y = 4, yend = 4, linewidth = 0.5) +
+  coord_flip(clip = "off") +
+  labs(x = NULL, y = "Year", tag = "a") +
+  theme_bw(base_size = 12) +
+  theme(
+    axis.text.y = element_marquee(size = 14),
+    axis.text.x = element_text(size = 13),
+    axis.title = element_text(size = 14),
+    panel.grid = element_blank(),
+    panel.border = element_blank(),
+    axis.ticks = element_blank(),
+    plot.tag = element_text(size = 22, face = "bold"),
+    legend.position = "right",
+    legend.title = element_text(face = "bold"),
+    plot.margin = margin(t = 25, r = 5, b = 5, l = 5)
+  )
+
+# Panel B: Bootstrap effect sizes with CIs
+boot_plot_data <- boot_results %>%
+  filter(!is.na(eta_sq)) %>%
+  mutate(
+    ci_lower = ifelse(is.na(ci_lower), eta_sq, ci_lower),
+    ci_upper = ifelse(is.na(ci_upper), eta_sq, ci_upper)
+  )
+
+# Use composite rank ordering (same as Panel A)
+metric_order_boot <- rev(metric_order_composite)
+
+# Create y-axis labels with colored text
+cat_labels_boot <- make_cat_labels(metric_order_boot, metric_labels, var2cat, cat_colors)
+boot_plot_data$metric_label <- factor(cat_labels_boot$labels[boot_plot_data$metric],
+                                       levels = cat_labels_boot$labels[metric_order_boot])
+
+# Replication required for each metric, from the simulation in 01_analysis 4.9.
+#
+# The previous version of this panel drew dashed reference lines at the Olejnik
+# and Algina (2003) eta-squared thresholds of 0.01, 0.06 and 0.14. Those are
+# conventions for eta-squared and do not transfer to semi-partial R^2, and no
+# equivalent convention exists for it. Generic reference lines cannot be made
+# accurate here in any case, because power depends on each metric's variance
+# structure as well as its effect size: mean height reaches 80% power at three
+# sites per treatment despite a smaller effect size than the median structure
+# would require, because its high site variance is a block effect that largely
+# cancels from the treatment contrast. Each bar is therefore annotated with the
+# replication that metric actually requires, which is exact rather than
+# approximate and connects this panel to Figure 5b.
+boot_plot_data <- boot_plot_data %>%
+  left_join(min_plots %>% select(metric, n_sites = min_plots_repeated_measures),
+            by = "metric") %>%
+  mutate(n_label = ifelse(is.na(n_sites), NA_character_, paste0(n_sites, " sites")))
+
+p_bootstrap <- ggplot(boot_plot_data, aes(x = metric_label, y = eta_sq)) +
+  geom_bar(stat = "identity", fill = "#FF69B4", alpha = 0.9) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), width = 0.3, color = "black") +
+  geom_text(aes(y = ci_upper, label = n_label), hjust = -0.15, size = 3.6,
+            colour = "grey25", na.rm = TRUE) +
+  coord_flip(clip = "off") +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.18))) +
+  labs(x = NULL, y = expression("Treatment effect size (semi-partial " * R^2 * ")"), tag = "b") +
+  theme_bw(base_size = 12) +
+  theme(
+    axis.text.y = element_marquee(size = 14),
+    axis.text.x.bottom = element_text(size = 13),
+    axis.title = element_text(size = 14),
+    plot.tag = element_text(size = 22, face = "bold"),
+    plot.margin = margin(t = 35, r = 5, b = 5, l = 5)
+  )
+
+# Panel C: Pairwise treatment contrasts
+contrast_data_fig4 <- lmer_results$contrasts %>%
+  filter(metric %in% final_selection) %>%
+  mutate(
+    metric_label = metric_labels[as.character(metric)],
+    category = var2cat[as.character(metric)],
+    sig = pval < 0.05,
+    contrast_clean = factor(case_when(
+      contrast == "C - I" ~ "NR vs. AN",
+      contrast == "C - P" ~ "NR vs. PL",
+      contrast == "I - P" ~ "AN vs. PL",
+      TRUE ~ contrast
+    ), levels = c("AN vs. PL", "NR vs. PL", "NR vs. AN"))
+  )
+
+# FIX: Use same metric order as Panel A (treatment variance order) for Panel C
+# metric_order_by_treat is ordered by descending pct_treatment
+# For coord_flip, last factor level appears at TOP, so we use rev()
+height_order <- c("sdHt", "giniHt", "meanHt_10mEx", "meanHt")
+strata_order <- c("simpson", "FHD")
+cover_order <- c("coverOver15m", "coverOver10m", "coverOver5m")
+texture_order <- c("giniLocSD_5m", "medianRough", "median_localSD_1m", "giniLocSD_1m", "giniRough", "median_localSD_5m")
+
+metric_order_panelc <- c(height_order, strata_order, cover_order, texture_order)
+
+metrics_present <- unique(contrast_data_fig4$metric)
+metric_order_panelc <- metric_order_panelc[metric_order_panelc %in% metrics_present]
+
+contrast_data_fig4$metric_label <- factor(metric_labels[contrast_data_fig4$metric],
+                                    levels = metric_labels[metric_order_panelc])
+
+cat_colors_fig4c <- c("height" = "#795548", "strata" = "#E65100",
+                      "cover" = "#2E7D32", "texture" = "#6A1B9A")
+
+contrast_left <- contrast_data_fig4 %>%
+  filter(category %in% c("height", "cover", "strata")) %>%
+  mutate(category = factor(category, levels = c("height", "cover", "strata")))
+contrast_right <- contrast_data_fig4 %>% filter(category == "texture")
+
+contrast_base_theme <- theme_bw(base_size = 12) +
+  theme(
+    axis.text.y = element_text(size = 14),
+    axis.text.x = element_text(size = 13),
+    axis.title.x = element_blank(),
+    axis.title.y = element_blank(),
+    strip.text = element_text(face = "bold", size = 13, color = "white"),
+    plot.tag = element_text(size = 22, face = "bold"),
+    plot.tag.position = c(0.02, 0.98),
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold", size = 14),
+    legend.text = element_text(size = 13)
+  )
+
+p_contrasts_left <- ggplot(contrast_left,
+                aes(x = metric_label, y = estimate, fill = contrast_clean)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8),
+           width = 0.7, color = "black", linewidth = 0.4) +
+  geom_errorbar(aes(ymin = estimate - 1.96*SE, ymax = estimate + 1.96*SE),
+                position = position_dodge(width = 0.8), width = 0.25) +
+  geom_hline(yintercept = 0, linetype = "solid", color = "black") +
+  coord_flip() +
+  ggh4x::facet_wrap2(~category, scales = "free", ncol = 1,
+             labeller = labeller(category = c("height" = "Height", "cover" = "Cover",
+                                              "strata" = "Canopy height\nstratification")),
+             strip = ggh4x::strip_themed(background_x = ggh4x::elem_list_rect(
+               fill = cat_colors_fig4c[c("height", "cover", "strata")]))) +
+  scale_fill_manual(values = c(
+    "NR vs. AN" = "white", "NR vs. PL" = "grey50", "AN vs. PL" = "black"
+  ), name = "Comparison",
+  breaks = c("NR vs. AN", "NR vs. PL", "AN vs. PL"),
+  labels = c("NR vs. AN" = "Natural regeneration vs. Applied nucleation",
+             "NR vs. PL" = "Natural regeneration vs. Plantation",
+             "AN vs. PL" = "Applied nucleation vs. Plantation")) +
+  labs(x = NULL, y = NULL, tag = "c") +
+  contrast_base_theme +
+  guides(fill = guide_legend(nrow = 1))
+
+p_contrasts_right <- ggplot(contrast_right,
+                aes(x = metric_label, y = estimate, fill = contrast_clean)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8),
+           width = 0.7, color = "black", linewidth = 0.4) +
+  geom_errorbar(aes(ymin = estimate - 1.96*SE, ymax = estimate + 1.96*SE),
+                position = position_dodge(width = 0.8), width = 0.25) +
+  geom_hline(yintercept = 0, linetype = "solid", color = "black") +
+  coord_flip() +
+  ggh4x::facet_wrap2(~category, scales = "free", ncol = 1,
+             labeller = labeller(category = c("texture" = "Texture")),
+             strip = ggh4x::strip_themed(background_x = ggh4x::elem_list_rect(
+               fill = cat_colors_fig4c["texture"]))) +
+  scale_fill_manual(values = c(
+    "NR vs. AN" = "white", "NR vs. PL" = "grey50", "AN vs. PL" = "black"
+  ), name = "Comparison",
+  breaks = c("NR vs. AN", "NR vs. PL", "AN vs. PL"),
+  labels = c("NR vs. AN" = "Natural regeneration vs. Applied nucleation",
+             "NR vs. PL" = "Natural regeneration vs. Plantation",
+             "AN vs. PL" = "Applied nucleation vs. Plantation")) +
+  labs(x = NULL, y = NULL) +
+  contrast_base_theme +
+  guides(fill = guide_legend(nrow = 1))
+
+p_xaxis_label <- ggplot() +
+  annotate("text", x = 0.5, y = 0.5, label = "Mean difference (95% CI)", size = 5) +
+  theme_void() +
+  coord_cartesian(clip = "off")
+
+p_contrasts_combined <- ((p_contrasts_left | p_contrasts_right) / p_xaxis_label) +
+  plot_layout(heights = c(20, 1), guides = "collect") &
+  theme(legend.position = "bottom",
+        legend.justification = "left",
+        legend.box.margin = margin(l = -100),
+        legend.direction = "horizontal",
+        legend.title = element_text(face = "bold", size = 14),
+        legend.text = element_text(size = 14))
+
+p_heatmap <- p_heatmap + theme(plot.tag.position = c(0.02, 0.98))
+p_bootstrap <- p_bootstrap + theme(plot.tag.position = c(0.02, 0.98))
+
+# Patchwork layout
+fig4 <- (p_heatmap | p_bootstrap) / p_contrasts_combined +
+  plot_layout(heights = c(1, 1.5))
+
+ggsave("outputs/figures/Figure4_Discrimination_Robustness.png", fig4, width = 14, height = 14, dpi = 300, bg = "white")
+print(fig4)
+```
+
+## Figure 5: Monitoring Design Recommendations
+
+```{r fig5-monitoring-design, fig.width=14, fig.height=14}
+# Panel A: Variance partitioning
+# var_partition_norm already computed in Fig 4 chunk above
+
+var_long_fig5 <- var_partition_norm %>%
+  pivot_longer(-metric, names_to = "component", values_to = "pct") %>%
+  mutate(
+    component = factor(component,
+                       levels = c("pct_treatment", "pct_year", "pct_interaction",
+                                  "pct_site", "pct_plot", "pct_residual"),
+                       labels = c("Treatment", "Year", "Treatment \u00d7 Year",
+                                  "Site", "Plot", "Residual")),
+    # Order metrics by composite rank (recommended at top after coord_flip)
+    metric_label = factor(metric_labels[as.character(metric)],
+                          levels = rev(metric_labels[metric_order_composite]))
+  )
+
+# Plot shares the brown family with Site, both being random grouping terms, but
+# lighter to read as the finer of the two scales.
+var_colors_fig5 <- c("Treatment" = "#B71C1C", "Year" = "#1565C0", "Treatment \u00d7 Year" = "#9C7BA0",
+                     "Site" = "#5D4037", "Plot" = "#A1887F", "Residual" = "grey70")
+
+p_variance_fig5 <- ggplot(var_long_fig5, aes(x = metric_label, y = pct, fill = component)) +
+  geom_bar(stat = "identity", position = "stack", color = "black", linewidth = 0.2) +
+  coord_flip() +
+  scale_fill_manual(values = var_colors_fig5, name = "Component", drop = FALSE) +
+  scale_y_continuous(breaks = seq(0, 100, 25), expand = c(0, 0)) +
+  labs(x = NULL, y = "Variance explained (%)", tag = "a") +
+  # Two rows so the legend breaks after Site, separating the three variance
+  # sources that are not of direct interest from the three that are.
+  guides(fill = guide_legend(reverse = TRUE, nrow = 2, byrow = TRUE)) +
+  theme_bw(base_size = 12) +
+  theme(
+    axis.text.y = element_text(size = 14),
+    axis.text.x = element_text(size = 13),
+    axis.title = element_text(size = 14),
+    legend.position = "bottom",
+    # Aligned with the plot area rather than pulled into the axis-label margin.
+    # The former -100pt left margin was tuned for a single-row legend.
+    legend.justification = "center",
+    legend.box.just = "left",
+    legend.margin = margin(l = 0, t = 0, r = 0, b = 0),
+    legend.title = element_text(face = "bold", size = 14),
+    legend.text = element_text(size = 13),
+    legend.key.size = unit(0.5, "cm"),
+    legend.spacing.x = unit(0.2, "cm"),
+    plot.tag = element_text(size = 22, face = "bold")
+  )
+
+# Panel B: Minimum plots needed
+plot_min_plots_long <- min_plots %>%
+  mutate(
+    metric_label = metric_labels[as.character(metric)]
+  ) %>%
+  dplyr::select(metric, metric_label, min_plots_cross_sectional, min_plots_repeated_measures) %>%
+  pivot_longer(
+    cols = c(min_plots_cross_sectional, min_plots_repeated_measures),
+    names_to = "design",
+    values_to = "min_n"
+  ) %>%
+  mutate(
+    design = case_when(
+      design == "min_plots_cross_sectional" ~ "Cross-sectional\n(single timepoint)",
+      design == "min_plots_repeated_measures" ~ "Repeated measures\n(4 timepoints)"
+    ),
+    design = factor(design, levels = c("Repeated measures\n(4 timepoints)",
+                                        "Cross-sectional\n(single timepoint)"))
+  )
+
+metric_order_power <- min_plots %>%
+  arrange(min_plots_repeated_measures) %>%
+  pull(metric)
+
+plot_min_plots_long$metric_label <- factor(
+  plot_min_plots_long$metric_label,
+  levels = metric_labels[metric_order_power]
+)
+
+design_colors <- c("Cross-sectional\n(single timepoint)" = "#80CBC4",
+                   "Repeated measures\n(4 timepoints)" = "#00796B")
+
+p_minplots <- ggplot(plot_min_plots_long, aes(x = metric_label, y = min_n, fill = design)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7) +
+  # Reference lines at 5, 10 and 15 removed: they were tied to the analytic
+  # power calculation's scale and no longer mark anything meaningful now that
+  # sample sizes come from simulation over a range extending to 25.
+  geom_text(aes(label = min_n, group = design),
+            position = position_dodge(width = 0.8), hjust = -0.1, size = 3.5, fontface = "bold") +
+  coord_flip(clip = "off") +
+  scale_fill_manual(values = design_colors, name = "Study design",
+                    guide = guide_legend(reverse = TRUE)) +
+  scale_y_continuous(limits = c(0, max(plot_min_plots_long$min_n, na.rm = TRUE) * 1.15),
+                     breaks = seq(0, 60, 10)) +
+  labs(x = NULL, y = "Minimum n per treatment (80% power)", tag = "b") +
+  theme_bw(base_size = 12) +
+  theme(legend.position = "bottom",
+        legend.justification = "left",
+        legend.box.just = "left",
+        legend.margin = margin(l = -50),
+        legend.direction = "horizontal",
+        legend.title = element_text(face = "bold", size = 14),
+        legend.text = element_text(size = 12),
+        axis.text.y = element_text(size = 14),
+        axis.text.x = element_text(size = 13),
+        axis.title = element_text(size = 14),
+        plot.tag = element_text(size = 22, face = "bold"))
+
+# Panel C: Sampling frequency retention — composite rank ordering (matches 5a)
+plot_freq_data <- freq_comparison %>%
+  filter(scenario %in% c("Triennial", "Endpoints only")) %>%
+  dplyr::select(metric, scenario, pct_eta_retained) %>%
+  mutate(
+    metric_label = metric_labels[as.character(metric)],
+    scenario = case_when(
+      scenario == "Triennial" ~ "3 timepoints",
+      scenario == "Endpoints only" ~ "2 timepoints (endpoints)"
+    ),
+    scenario = factor(scenario, levels = c("3 timepoints", "2 timepoints (endpoints)")),
+    metric_label = factor(metric_label, levels = rev(metric_labels[metric_order_composite]))
+  )
+
+scenario_colors <- c("3 timepoints" = "#00796B", "2 timepoints (endpoints)" = "#80CBC4")
+
+p_freq <- ggplot(plot_freq_data, aes(x = metric_label, y = pct_eta_retained, fill = scenario)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7) +
+  geom_hline(yintercept = 80, linetype = "dashed", color = "grey40", linewidth = 0.8) +
+  coord_flip(clip = "off") +
+  scale_fill_manual(values = scenario_colors, name = "Sampling scenario",
+                    guide = guide_legend(reverse = TRUE)) +
+  scale_y_continuous(
+    limits = c(0, 110),
+    breaks = seq(0, 100, 25),
+    sec.axis = sec_axis(~ ., breaks = 80, labels = "80% retained")
+  ) +
+  labs(x = NULL, y = "% effect size retained (vs 4 timepoints)", tag = "c") +
+  theme_bw(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    legend.direction = "horizontal",
+    legend.box = "horizontal",
+    legend.margin = margin(l = -50),
+    legend.title = element_text(face = "bold", size = 14),
+    legend.text = element_text(size = 12),
+    axis.text.y = element_text(size = 14),
+    axis.text.x.bottom = element_text(size = 13),
+    axis.text.x.top = element_text(size = 12, face = "bold", color = "grey30"),
+    axis.title = element_text(size = 14),
+    plot.tag = element_text(size = 22, face = "bold")
+  )
+
+# Panel D: GPS vs MCC Method Agreement
+cat_colors_fig5d <- c("height" = "#795548", "strata" = "#E65100",
+                      "cover" = "#2E7D32", "texture" = "#6A1B9A")
+cat_labels_fig5d <- c("height" = "Height", "strata" = "Canopy height stratification",
+                      "cover" = "Cover", "texture" = "Texture")
+
+mm_gps_fig5 <- lmer_results$stats %>%
+  dplyr::select(metric, treat_eta_GPS = treat_F) %>%
+  left_join(boot_results %>% dplyr::select(metric, eta_GPS = eta_sq), by = "metric")
+
+method_comp_fig5 <- mm_gps_fig5 %>%
+  left_join(boot_mcc %>% dplyr::select(metric, eta_MCC = eta_sq), by = "metric") %>%
+  mutate(category = var2cat[as.character(metric)],
+         metric_label = metric_labels[as.character(metric)]) %>%
+  filter(!is.na(eta_GPS) & !is.na(eta_MCC))
+
+reg_fit_fig5 <- lm(eta_MCC ~ eta_GPS, data = method_comp_fig5)
+reg_sum_fig5 <- summary(reg_fit_fig5)
+r2_fig5 <- reg_sum_fig5$r.squared
+slope_fig5 <- coef(reg_fit_fig5)[2]
+p_val_fig5 <- reg_sum_fig5$coefficients[2, 4]
+
+reg_label_fig5 <- sprintf("R\u00b2 = %.2f\nSlope = %.2f\np %s",
+                          r2_fig5, slope_fig5,
+                          ifelse(p_val_fig5 < 0.001, "< 0.001", sprintf("= %.3f", p_val_fig5)))
+
+nudge_amt_fig5 <- 0.08
+method_comp_fig5 <- method_comp_fig5 %>%
+  mutate(
+    # Override Simpson's label with line break
+    metric_label = ifelse(metric == "simpson", "Simpson's\nindex (CHM)", metric_label),
+    nudge_x = case_when(
+      metric == "simpson" ~ nudge_amt_fig5 * 0.5,
+      metric == "medianRough" ~ -nudge_amt_fig5 * 2.0,
+      metric == "median_localSD_5m" ~ nudge_amt_fig5 * 1.5,
+      metric == "median_localSD_1m" ~ nudge_amt_fig5 * 1.0,
+      metric == "giniLocSD_1m" ~ nudge_amt_fig5 * 1.5,
+      metric == "giniLocSD_5m" ~ nudge_amt_fig5 * 1.5,
+      metric == "giniRough" ~ nudge_amt_fig5 * 2.0,
+      metric == "sdHt" ~ -nudge_amt_fig5 * 1.5,
+      metric == "meanHt" ~ -nudge_amt_fig5 * 5.0,
+      metric == "coverOver5m" ~ nudge_amt_fig5 * 0.5,
+      TRUE ~ 0
+    ),
+    nudge_y = case_when(
+      metric == "coverOver5m" ~ -nudge_amt_fig5 * 1.8,
+      metric == "giniLocSD_5m" ~ -nudge_amt_fig5 * 1.2,
+      metric == "meanHt" ~ nudge_amt_fig5 * 1.5,
+      metric == "sdHt" ~ nudge_amt_fig5 * 1.0,
+      metric == "simpson" ~ -nudge_amt_fig5 * 1.5,
+      metric == "FHD" ~ nudge_amt_fig5 * 1.5,
+      metric == "giniRough" ~ -nudge_amt_fig5 * 0.8,
+      metric == "median_localSD_1m" ~ -nudge_amt_fig5 * 1.0,
+      metric == "medianRough" ~ nudge_amt_fig5 * 1.0,
+      TRUE ~ 0
+    )
+  )
+
+# Dynamic axis limits with extra room for labels
+axis_min_fig5 <- -0.08
+axis_max_fig5 <- max(c(method_comp_fig5$eta_GPS, method_comp_fig5$eta_MCC), na.rm = TRUE) + 0.12
+
+p_method_agreement <- ggplot(method_comp_fig5, aes(x = eta_GPS, y = eta_MCC)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey50", linewidth = 1) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", fill = "grey80", alpha = 0.3, linewidth = 1) +
+  geom_point(aes(fill = category), size = 5, alpha = 0.8, shape = 21, color = "black") +
+  geom_text_repel(aes(label = metric_label, color = category),
+                  size = 4, max.overlaps = Inf,
+                  box.padding = 0.8, point.padding = 0.6, segment.color = "grey60",
+                  min.segment.length = 0, force = 15, force_pull = 0.05,
+                  nudge_x = method_comp_fig5$nudge_x,
+                  nudge_y = method_comp_fig5$nudge_y,
+                  seed = 456, fontface = "bold",
+                  xlim = c(axis_min_fig5 - 0.03, axis_max_fig5 + 0.20),
+                  ylim = c(axis_min_fig5 - 0.03, axis_max_fig5 + 0.12)) +
+  scale_fill_manual(values = cat_colors_fig5d, labels = cat_labels_fig5d, name = "Category") +
+  scale_color_manual(values = cat_colors_fig5d, labels = cat_labels_fig5d, guide = "none") +
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, override.aes = list(size = 4))) +
+  # Dropped below the top of the panel so it clears the "Mean height (m)"
+  # leader label, which sits close to the upper-left corner.
+  annotate("text", x = axis_min_fig5 + 0.02, y = axis_max_fig5 - 0.11, label = reg_label_fig5,
+           hjust = 0, vjust = 1, size = 4.5, fontface = "bold") +
+  coord_fixed(ratio = 1, xlim = c(axis_min_fig5, axis_max_fig5), ylim = c(axis_min_fig5, axis_max_fig5)) +
+  labs(x = expression("GPS semi-partial " * R^2), y = expression("MCC semi-partial " * R^2), tag = "d") +
+  theme_bw(base_size = 12) +
+  theme(legend.position = "bottom",
+        legend.direction = "horizontal",
+        legend.box = "horizontal",
+        legend.margin = margin(l = -20),
+        legend.title = element_text(face = "bold", size = 13),
+        legend.text = element_text(size = 12),
+        axis.text = element_text(size = 13),
+        axis.title = element_text(size = 14),
+        plot.tag = element_text(size = 22, face = "bold"))
+
+fig5_design <- (p_variance_fig5 | p_minplots) / (p_freq | p_method_agreement)
+
+ggsave("outputs/figures/Figure5_Monitoring_Design.png", fig5_design, width = 14, height = 14, dpi = 300, bg = "white")
+print(fig5_design)
+```
+
+## Figure S4: MCC Comparison (Supplemental)
+
+```{r figS4-mcc, fig.width=11, fig.height=8}
+cat_colors_s5 <- c("height" = "#795548", "strata" = "#E65100",
+                   "cover" = "#2E7D32", "texture" = "#6A1B9A")
+
+traj_both <- bind_rows(
+  df_gps %>% mutate(method = "GPS"),
+  df_mcc %>% mutate(method = "MCC")
+) %>%
+  dplyr::select(treat, year, method, all_of(final_selection)) %>%
+  pivot_longer(cols = all_of(final_selection), names_to = "metric", values_to = "value") %>%
+  group_by(treat, year, metric, method) %>%
+  summarise(mean = mean(value, na.rm = TRUE), .groups = "drop") %>%
+  mutate(
+    treatment = factor(treat_map[as.character(treat)],
+                       levels = c("Natural regeneration", "Applied nucleation", "Plantation")),
+    metric_label = metric_labels[as.character(metric)],
+    category = var2cat[as.character(metric)]
+  )
+
+traj_both$metric_label <- factor(traj_both$metric_label, levels = metric_order_fig3)
+
+strip_data_s5 <- traj_both %>%
+  distinct(metric_label, category) %>%
+  arrange(metric_label)
+
+# Build with legends visible for extraction
+p_traj_both_with_legend <- ggplot(traj_both, aes(x = year, y = mean, color = treatment, linetype = method)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  facet_wrap(~metric_label, scales = "free_y", ncol = 4) +
+  scale_color_manual(values = treatment_colors_named, name = "Treatment") +
+  scale_linetype_manual(values = c("GPS" = "solid", "MCC" = "dotted"), name = "Method") +
+  scale_x_continuous(breaks = c(2013, 2019, 2021, 2023)) +
+  labs(x = "Year", y = "Metric value") +
+  theme_bw(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    legend.box = "vertical",
+    legend.title = element_text(face = "bold", size = 13),
+    legend.text = element_text(size = 12),
+    strip.text = element_text(face = "bold", size = 11, color = "white"),
+    strip.background = element_rect(fill = "grey30"),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 11),
+    axis.text.y = element_text(size = 11),
+    axis.title = element_text(size = 13)
+  ) +
+  guides(
+    color = guide_legend(order = 1, nrow = 1),
+    linetype = guide_legend(order = 2, nrow = 1)
+  )
+
+# Build standalone legend plot for Figure S4
+legend_plot_s4 <- ggplot() +
+  # Treatment header
+  annotate("text", x = 0, y = 9, label = "Treatment", fontface = "bold", size = 3.8, hjust = 0) +
+  # Treatment lines
+  annotate("segment", x = 0.3, xend = 0.9, y = 8, yend = 8, color = "#fec44f", linewidth = 1.2) +
+  annotate("text", x = 1.1, y = 8, label = "Natural regeneration", size = 3.3, hjust = 0) +
+  annotate("segment", x = 0.3, xend = 0.9, y = 7, yend = 7, color = "#a1dab4", linewidth = 1.2) +
+  annotate("text", x = 1.1, y = 7, label = "Applied nucleation", size = 3.3, hjust = 0) +
+  annotate("segment", x = 0.3, xend = 0.9, y = 6, yend = 6, color = "#41b6c4", linewidth = 1.2) +
+  annotate("text", x = 1.1, y = 6, label = "Plantation", size = 3.3, hjust = 0) +
+  # Method header
+  annotate("text", x = 0, y = 4.5, label = "Method", fontface = "bold", size = 3.8, hjust = 0) +
+  # Method lines
+  annotate("segment", x = 0.3, xend = 0.9, y = 3.5, yend = 3.5, color = "black", linewidth = 1.0, linetype = "solid") +
+  annotate("text", x = 1.1, y = 3.5, label = "GPS", size = 3.3, hjust = 0) +
+  annotate("segment", x = 0.3, xend = 0.9, y = 2.5, yend = 2.5, color = "black", linewidth = 1.0, linetype = "dotted") +
+  annotate("text", x = 1.1, y = 2.5, label = "MCC", size = 3.3, hjust = 0) +
+  # Category header
+  annotate("text", x = 0, y = 1.0, label = "Category", fontface = "bold", size = 3.8, hjust = 0) +
+  # Category squares
+  annotate("point", x = 0.5, y = 0, shape = 22, size = 4, fill = "#795548", color = "black") +
+  annotate("text", x = 1.1, y = 0, label = "Height", size = 3.3, hjust = 0) +
+  annotate("point", x = 0.5, y = -1, shape = 22, size = 4, fill = "#E65100", color = "black") +
+  annotate("text", x = 1.1, y = -1, label = "Canopy height stratification", size = 3.3, hjust = 0) +
+  annotate("point", x = 0.5, y = -2, shape = 22, size = 4, fill = "#2E7D32", color = "black") +
+  annotate("text", x = 1.1, y = -2, label = "Cover", size = 3.3, hjust = 0) +
+  annotate("point", x = 0.5, y = -3, shape = 22, size = 4, fill = "#6A1B9A", color = "black") +
+  annotate("text", x = 1.1, y = -3, label = "Texture", size = 3.3, hjust = 0) +
+  coord_cartesian(xlim = c(-0.2, 5), ylim = c(-4, 10), clip = "off") +
+  theme_void() +
+  theme(plot.background = element_blank(),
+        plot.margin = margin(t = 5, r = 5, b = 5, l = 5))
+
+strip_cols_s5 <- strip_data_s5 %>% pull(category) %>% cat_colors_s5[.]
+
+p_traj_both_faceted <- p_traj_both_with_legend +
+  theme(legend.position = "none") +
+  ggh4x::facet_wrap2(~metric_label, scales = "free_y", ncol = 4,
+              strip = ggh4x::strip_themed(background_x = ggh4x::elem_list_rect(fill = strip_cols_s5)))
+
+figS5_base <- cowplot::ggdraw(p_traj_both_faceted) +
+  cowplot::draw_plot(legend_plot_s4, x = 0.76, y = 0.02, width = 0.22, height = 0.35)
+
+ggsave("outputs/figures/FigureS5_MCC_Comparison.png", figS5_base, width = 16, height = 11, dpi = 300, bg = "white")
+print(figS5_base)
+```
+
+## Figure S2: Selection Robustness
+
+```{r figS2-selection-robustness, fig.width=12, fig.height=5}
+sens_heatmap_data <- sens_results %>%
+  mutate(
+    threshold_label = paste0("r = ", 1 - threshold),
+    n_per_cluster_label = paste0(n_per_cluster, " per cluster")
+  )
+
+p_sens_threshold_s2 <- ggplot(sens_heatmap_data,
+                            aes(x = factor(threshold), y = factor(n_per_cluster),
+                                fill = pct_overlap)) +
+  geom_tile(color = "white", linewidth = 1) +
+  geom_label(aes(label = paste0(round(pct_overlap, 0), "%\n(n=", n_selected, ")")),
+             color = "white", size = 4, fontface = "bold",
+             fill = alpha("grey30", 0.5), label.size = 0, label.padding = unit(0.2, "lines")) +
+  scale_fill_viridis_c(option = "plasma", name = "% Overlap\nwith final",
+                       limits = c(0, 100)) +
+  scale_x_discrete(labels = function(x) paste0("|r| = ", round(1 - as.numeric(x), 2))) +
+  labs(x = "Correlation threshold for clustering",
+       y = "Metrics selected per cluster",
+       tag = "a") +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid = element_blank(),
+    axis.text = element_text(size = 11),
+    axis.title = element_text(size = 12),
+    legend.title = element_text(face = "bold"),
+    plot.tag = element_text(size = 16, face = "bold")
+  )
+
+category_coverage <- sens_results %>%
+  mutate(
+    pct_categories = categories_covered / total_categories * 100
+  ) %>%
+  arrange(n_selected, threshold, n_per_cluster) %>%
+  group_by(n_selected) %>%
+  mutate(
+    n_at_x = n(),
+    row_in_group = row_number(),
+    y_nudge = (row_in_group - (n_at_x + 1) / 2) * 2.5,
+    pct_nudged = pct_categories + y_nudge
+  ) %>%
+  ungroup()
+
+p_category_s2 <- ggplot(category_coverage,
+                      aes(x = n_selected, y = pct_nudged,
+                          color = factor(threshold), shape = factor(n_per_cluster))) +
+  geom_line(aes(y = pct_categories, group = interaction(threshold, n_per_cluster)), alpha = 0.5) +
+  geom_point(size = 4, alpha = 0.8) +
+  geom_hline(yintercept = 100, linetype = "dashed", color = "grey50") +
+  scale_color_viridis_d(option = "plasma", name = "Threshold",
+                        labels = function(x) paste0("|r|=", round(1 - as.numeric(x), 2))) +
+  scale_shape_manual(values = c(16, 17, 15), name = "Per cluster") +
+  labs(x = "Number of metrics selected",
+       y = "Category coverage (%)",
+       tag = "b") +
+  theme_bw(base_size = 12) +
+  theme(
+    legend.position = "right",
+    legend.title = element_text(face = "bold"),
+    axis.text = element_text(size = 11),
+    axis.title = element_text(size = 12),
+    plot.tag = element_text(size = 16, face = "bold")
+  )
+
+figS2_robustness <- free(p_sens_threshold_s2) + free(p_category_s2) + plot_layout(widths = c(1, 1))
+
+ggsave("outputs/figures/FigureS4_Selection_Robustness.png", figS2_robustness, width = 12, height = 5, dpi = 300, bg = "white")
+print(figS2_robustness)
+```
+
+## Figure 3: Site-Level Temporal Trajectories
+
+```{r fig3-site-trajectories, fig.width=14, fig.height=12}
+strip_colors_s4 <- c("height" = "#795548", "strata" = "#E65100",
+                     "cover" = "#2E7D32", "texture" = "#6A1B9A")
+
+site_data_s4 <- df_gps %>%
+  dplyr::select(site, treat, year, all_of(final_selection)) %>%
+  pivot_longer(cols = all_of(final_selection), names_to = "metric", values_to = "value") %>%
+  mutate(treatment = factor(treat_map[as.character(treat)],
+                            levels = c("Natural regeneration", "Applied nucleation", "Plantation")),
+         recommended = metric %in% min_set$recommended_set,
+         metric_label = paste0(metric_labels[as.character(metric)],
+                               ifelse(recommended, " \u2020", "")),
+         category = fig1_category[as.character(metric)])
+
+traj_means_s4 <- site_data_s4 %>%
+  group_by(treatment, year, metric, metric_label, category, recommended) %>%
+  summarise(mean = mean(value, na.rm = TRUE),
+            se = sd(value, na.rm = TRUE) / sqrt(n()), .groups = "drop")
+
+# Order: recommended first, then supplementary, by descending effect size (Table 2 order)
+metric_order_s4 <- min_set$scoring %>%
+  dplyr::arrange(rank) %>%
+  dplyr::mutate(
+    label = paste0(metric_labels[as.character(metric)],
+                   ifelse(metric %in% min_set$recommended_set, " \u2020", ""))
+  ) %>%
+  dplyr::pull(label)
+
+site_data_s4 <- site_data_s4 %>%
+  mutate(metric_label = factor(metric_label, levels = metric_order_s4))
+traj_means_s4 <- traj_means_s4 %>%
+  mutate(metric_label = factor(metric_label, levels = metric_order_s4))
+
+strip_data_s4 <- site_data_s4 %>%
+  distinct(metric_label, category)
+
+treatment_colors_named_abbrev <- c("Natural regeneration (NR)" = "#fec44f",
+                                   "Applied nucleation (AN)" = "#a1dab4",
+                                   "Plantation (PL)" = "#41b6c4")
+
+site_data_s4 <- site_data_s4 %>%
+  mutate(treatment = case_when(
+    treatment == "Natural regeneration" ~ "Natural regeneration (NR)",
+    treatment == "Applied nucleation" ~ "Applied nucleation (AN)",
+    treatment == "Plantation" ~ "Plantation (PL)"
+  ) %>% factor(levels = c("Natural regeneration (NR)", "Applied nucleation (AN)", "Plantation (PL)")))
+
+traj_means_s4 <- traj_means_s4 %>%
+  mutate(treatment = case_when(
+    treatment == "Natural regeneration" ~ "Natural regeneration (NR)",
+    treatment == "Applied nucleation" ~ "Applied nucleation (AN)",
+    treatment == "Plantation" ~ "Plantation (PL)"
+  ) %>% factor(levels = c("Natural regeneration (NR)", "Applied nucleation (AN)", "Plantation (PL)")))
+
+cat_colors_s4 <- c("Height" = "#795548", "Canopy height stratification" = "#E65100",
+                   "Cover" = "#2E7D32", "Texture" = "#6A1B9A")
+
+# Build plot with legend visible (for extraction), then suppress on final
+p_traj_s4_with_legend <- ggplot() +
+  geom_line(data = site_data_s4,
+            aes(x = year, y = value, color = treatment, group = interaction(site, treatment)),
+            alpha = 0.3, linewidth = 0.5) +
+  geom_point(data = site_data_s4,
+             aes(x = year, y = value, color = treatment),
+             alpha = 0.4, size = 1.5) +
+  geom_line(data = traj_means_s4,
+            aes(x = year, y = mean, color = treatment, group = treatment),
+            linewidth = 1.5) +
+  geom_point(data = traj_means_s4,
+             aes(x = year, y = mean, color = treatment),
+             size = 3) +
+  geom_point(data = data.frame(category = names(cat_colors_s4)),
+             aes(x = 2013, y = -Inf, fill = category),
+             shape = 22, size = 0, alpha = 0) +
+  facet_wrap(~metric_label, scales = "free_y", ncol = 4) +
+  scale_color_manual(values = treatment_colors_named_abbrev, name = "Treatment") +
+  scale_fill_manual(values = cat_colors_s4, name = "Category") +
+  scale_x_continuous(breaks = c(2013, 2019, 2021, 2023)) +
+  labs(x = "Year", y = "Metric value") +
+  theme_bw(base_size = 11) +
+  theme(legend.position = "bottom",
+        legend.box = "vertical",
+        legend.title = element_text(face = "bold", size = 12),
+        legend.text = element_text(size = 11),
+        strip.text = element_text(size = 10, face = "bold", color = "white"),
+        strip.background = element_rect(fill = "grey30"),
+        axis.text.x = element_text(size = 10, angle = 45, hjust = 1),
+        axis.text.y = element_text(size = 11),
+        axis.title = element_text(size = 12),
+        plot.margin = margin(t = 10, r = 10, b = 10, l = 10)) +
+  guides(color = guide_legend(order = 1, nrow = 1),
+         fill = guide_legend(order = 2, nrow = 1, override.aes = list(size = 5, alpha = 1)))
+
+# Build standalone legend plot for Figure 3
+legend_plot_fig3 <- ggplot() +
+  # Treatment header
+  annotate("text", x = 0, y = 6, label = "Treatment", fontface = "bold", size = 3.8, hjust = 0) +
+  # Treatment lines
+  annotate("segment", x = 0.3, xend = 0.9, y = 5, yend = 5, color = "#fec44f", linewidth = 1.2) +
+  annotate("text", x = 1.1, y = 5, label = "Natural regeneration (NR)", size = 3.3, hjust = 0) +
+  annotate("segment", x = 0.3, xend = 0.9, y = 4, yend = 4, color = "#a1dab4", linewidth = 1.2) +
+  annotate("text", x = 1.1, y = 4, label = "Applied nucleation (AN)", size = 3.3, hjust = 0) +
+  annotate("segment", x = 0.3, xend = 0.9, y = 3, yend = 3, color = "#41b6c4", linewidth = 1.2) +
+  annotate("text", x = 1.1, y = 3, label = "Plantation (PL)", size = 3.3, hjust = 0) +
+  # Category header
+  annotate("text", x = 0, y = 1.8, label = "Category", fontface = "bold", size = 3.8, hjust = 0) +
+  # Category squares
+  annotate("point", x = 0.5, y = 0.8, shape = 22, size = 4, fill = "#795548", color = "black") +
+  annotate("text", x = 1.1, y = 0.8, label = "Height", size = 3.3, hjust = 0) +
+  annotate("point", x = 0.5, y = -0.2, shape = 22, size = 4, fill = "#E65100", color = "black") +
+  annotate("text", x = 1.1, y = -0.2, label = "Canopy height stratification", size = 3.3, hjust = 0) +
+  annotate("point", x = 0.5, y = -1.2, shape = 22, size = 4, fill = "#2E7D32", color = "black") +
+  annotate("text", x = 1.1, y = -1.2, label = "Cover", size = 3.3, hjust = 0) +
+  annotate("point", x = 0.5, y = -2.2, shape = 22, size = 4, fill = "#6A1B9A", color = "black") +
+  annotate("text", x = 1.1, y = -2.2, label = "Texture", size = 3.3, hjust = 0) +
+  coord_cartesian(xlim = c(-0.2, 5), ylim = c(-3, 7), clip = "off") +
+  theme_void() +
+  theme(plot.background = element_blank(),
+        plot.margin = margin(t = 5, r = 5, b = 5, l = 5))
+
+# Build the final plot with no legend
+p_traj_s4 <- p_traj_s4_with_legend + theme(legend.position = "none")
+
+strip_cols_s4 <- strip_data_s4 %>% arrange(metric_label) %>% pull(category) %>% strip_colors_s4[.]
+p_traj_s4_faceted <- p_traj_s4 +
+  facet_wrap2(~metric_label, scales = "free_y", ncol = 4,
+              strip = strip_themed(background_x = elem_list_rect(fill = strip_cols_s4)))
+
+figS4_traj <- cowplot::ggdraw(p_traj_s4_faceted) +
+  cowplot::draw_plot(legend_plot_fig3, x = 0.76, y = 0.06, width = 0.22, height = 0.28)
+
+ggsave("outputs/figures/Figure3_Site_Trajectories.png", figS4_traj,
+       width = 11.2, height = 8, dpi = 300, bg = "white")
+print(figS4_traj)
+```
+
+# Tables
+
+## Table 1: Complete Metric Inventory
+
+```{r table1}
+metric_descriptions <- c(
+  "meanHt" = "Arithmetic mean of all canopy height values within the plot",
+  "sdHt" = "Standard deviation of canopy heights, indicating vertical heterogeneity",
+  "meanHt_10mEx" = "Mean height of canopy pixels above 10 m, targeting emergent trees",
+  "giniHt" = "Gini coefficient of height distribution, measuring inequality",
+  "coverOver5m" = "Percentage of plot area with canopy height above 5 m",
+  "coverOver10m" = "Percentage of plot area with canopy height above 10 m",
+  "coverOver15m" = "Percentage of plot area with canopy height above 15 m",
+  "FHD" = "Canopy Height Entropy (Shannon entropy of CHM height class distribution; analogue of MacArthur & MacArthur FHD computed from canopy surface, not vertical foliage profile)",
+  "simpson" = "Simpson's index applied to canopy-surface height strata (CHM-derived; analogue of Simpson diversity computed from top-of-canopy binned heights)",
+  "median_localSD_1m" = "Median of local standard deviation calculated in 1 m windows",
+  "median_localSD_5m" = "Median of local standard deviation calculated in 5 m windows",
+  "giniLocSD_1m" = "Gini coefficient of local SD values at 1 m scale",
+  "giniLocSD_5m" = "Gini coefficient of local SD values at 5 m scale",
+  "medianRough" = "Median of per-pixel height range within a 3x3 moving window",
+  "sdRough" = "Standard deviation of surface roughness values",
+  "giniRough" = "Gini coefficient of roughness, measuring roughness inequality"
+)
+
+metric_ecology <- c(
+  "meanHt" = "Canopy development, biomass proxy",
+  "sdHt" = "Vertical structural complexity",
+  "meanHt_10mEx" = "Emergent tree development",
+  "giniHt" = "Height inequality, even/uneven structure",
+  "coverOver5m" = "Mid-canopy closure",
+  "coverOver10m" = "Upper canopy establishment",
+  "coverOver15m" = "Mature forest indicator",
+  "FHD" = "Canopy top-of-stand stratification (CHM-based)",
+  "simpson" = "Evenness / dominance across CHM height strata",
+  "median_localSD_1m" = "Intra-crown heterogeneity (fine-scale)",
+  "median_localSD_5m" = "Canopy patch variation (neighborhood)",
+  "giniLocSD_1m" = "Inequality of fine-scale texture",
+  "giniLocSD_5m" = "Inequality of patch-scale texture",
+  "medianRough" = "Surface texture complexity",
+  "sdRough" = "Variation in surface texture",
+  "giniRough" = "Inequality of surface roughness"
+)
+
+metric_references <- c(
+  "meanHt" = "Zahawi et al. 2015; Almeida et al. 2019",
+  "sdHt" = "Tamburlin et al. 2021",
+  "meanHt_10mEx" = "Almeida et al. 2019",
+  "giniHt" = "Valbuena et al. 2016",
+  "coverOver5m" = "Zahawi et al. 2015",
+  "coverOver10m" = "Almeida et al. 2021",
+  "coverOver15m" = "Almeida et al. 2021",
+  "FHD" = "MacArthur & MacArthur 1961; Almeida et al. 2021",
+  "simpson" = "Simpson 1949; Almeida et al. 2021",
+  "median_localSD_1m" = "Almeida et al. 2019",
+  "median_localSD_5m" = "Almeida et al. 2019",
+  "giniLocSD_1m" = "Valbuena et al. 2016",
+  "giniLocSD_5m" = "Valbuena et al. 2016",
+  "medianRough" = "Zahawi et al. 2015; Ploton et al. 2020",
+  "sdRough" = "Ploton et al. 2020",
+  "giniRough" = "Valbuena et al. 2016"
+)
+
+table1 <- selection_summary %>%
+  mutate(
+    Metric = metric_labels[as.character(metric)],
+    Category = cat_labels[as.character(category)],
+    Description = metric_descriptions[as.character(metric)],
+    `Ecological Interpretation` = metric_ecology[as.character(metric)],
+    Reference = metric_references[as.character(metric)],
+    `Selected` = ifelse(selected, "Yes", "No")
+  ) %>%
+  dplyr::select(
+    Metric, Category, Description,
+    `Ecological Interpretation`, Reference, Selected
+  ) %>%
+  arrange(desc(Selected), Category)
+
+write_csv(table1, "outputs/tables/Table1_Complete_Metric_Inventory.csv")
+
+table1 %>%
+  dplyr::select(Metric, Category, `Ecological Interpretation`, Reference, Selected) %>%
+  as.data.frame() %>%
+  print()
+
+cat("\nSelected metrics (", sum(table1$Selected == "Yes"), " of 16):\n", sep = "")
+cat(paste(table1$Metric[table1$Selected == "Yes"], collapse = ", "), "\n")
+```
+
+## Table S2: LMER Results
+
+```{r tableS2-lmer}
+contrast_wide <- lmer_results$contrasts %>%
+  dplyr::select(metric, contrast, estimate, pval) %>%
+  mutate(
+    contrast = gsub(" ", "", contrast),
+    estimate = signif(estimate, 2),
+    sig = ifelse(pval < 0.05, "*", "")
+  ) %>%
+  dplyr::select(-pval) %>%
+  pivot_wider(names_from = contrast, values_from = c(estimate, sig), names_glue = "{contrast}_{.value}")
+
+tableS2 <- lmer_results$stats %>%
+  dplyr::select(metric, R2m, R2c, treat_F, treat_p, year_F, year_p) %>%
+  left_join(boot_results %>% dplyr::select(metric, eta_sq, ci_lower, ci_upper), by = "metric") %>%
+  left_join(contrast_wide, by = "metric") %>%
+  left_join(
+    min_set$scoring %>% dplyr::select(metric, composite_score),
+    by = "metric"
+  ) %>%
+  mutate(
+    `Metric` = metric_labels[as.character(metric)],
+    Category = cat_labels[var2cat[as.character(metric)]],
+    R2m_fmt = signif(R2m, 2),
+    R2c_fmt = signif(R2c, 2),
+    eta2 = signif(eta_sq, 2),
+    CI_95 = paste0("[", signif(ci_lower, 2), ", ", signif(ci_upper, 2), "]"),
+    treat_p_fmt = ifelse(treat_p < 0.001, "< 0.001", sprintf("%.3f", treat_p)),
+    year_p_fmt = ifelse(year_p < 0.001, "< 0.001", sprintf("%.3f", year_p)),
+    comp_score_fmt = round(composite_score, 2)
+  ) %>%
+  arrange(desc(composite_score)) %>%
+  mutate(
+    cum_pct = round(cumsum(composite_score) / sum(composite_score) * 100, 1),
+    tier = ifelse(metric %in% min_set$recommended_set, "Recommended", "Supplementary")
+  ) %>%
+  dplyr::select(
+    Metric, Category, R2m_fmt, R2c_fmt, eta2, CI_95,
+    treat_p_fmt, year_p_fmt, comp_score_fmt, cum_pct, tier
+  )
+
+# Rename columns with Unicode characters after creation
+names(tableS2)[names(tableS2) == "R2m_fmt"] <- paste0("R", "\u00b2", "m")
+names(tableS2)[names(tableS2) == "R2c_fmt"] <- paste0("R", "\u00b2", "c")
+names(tableS2)[names(tableS2) == "eta2"] <- "Semi-partial R\u00b2"
+names(tableS2)[names(tableS2) == "CI_95"] <- "95% CI"
+names(tableS2)[names(tableS2) == "treat_p_fmt"] <- "Treatment p"
+names(tableS2)[names(tableS2) == "year_p_fmt"] <- "Year p"
+names(tableS2)[names(tableS2) == "comp_score_fmt"] <- "Composite score"
+names(tableS2)[names(tableS2) == "cum_pct"] <- "Cumulative %"
+names(tableS2)[names(tableS2) == "tier"] <- "Tier"
+
+write_csv(tableS2, "outputs/tables/TableS7_LMER_Results.csv")
+
+print(as.data.frame(tableS2))
+```
+
+## Table 2: Monitoring Recommendations
+
+```{r table2-publication}
+table2_pub <- monitoring_recommendations %>%
+  left_join(
+    freq_comparison %>%
+      filter(scenario == "Endpoints only") %>%
+      dplyr::select(metric, endpoint_retained = pct_eta_retained),
+    by = "metric"
+  ) %>%
+  left_join(
+    min_set$scoring %>%
+      dplyr::select(metric, composite_score),
+    by = "metric"
+  ) %>%
+  dplyr::select(
+    Metric = metric_label,
+    Category = category,
+    effect_size = eta_sq,
+    ICC = icc,
+    min_sites_rm = min_plots_repeated_measures,
+    first_sig_year = first_sig_year,
+    endpoint_retained = endpoint_retained,
+    Tier = priority,
+    composite_score
+  ) %>%
+  mutate(
+    effect_size = signif(effect_size, 2),
+    ICC = signif(ICC, 2),
+    endpoint_retained = round(endpoint_retained, 0),
+    Category = cat_labels[Category]
+  ) %>%
+  arrange(desc(composite_score)) %>%
+  dplyr::select(-composite_score)
+
+# Rename columns with Unicode characters
+names(table2_pub)[names(table2_pub) == "effect_size"] <- "Effect Size (semi-partial R\u00b2)"
+names(table2_pub)[names(table2_pub) == "min_sites_rm"] <- "Min. Sites (RM)"
+names(table2_pub)[names(table2_pub) == "first_sig_year"] <- "First Sig. Year"
+names(table2_pub)[names(table2_pub) == "endpoint_retained"] <- "Endpoint Retention (%)"
+
+write_csv(table2_pub, "outputs/tables/Table2_Monitoring_Recommendations.csv")
+
+print(as.data.frame(table2_pub))
+```
+
+## Table S1: Variance Partitioning Details
+
+```{r tableS1-variance-partition}
+# The plot-level component must be included or the percentages do not sum to 100.
+# It was added to the variance partition in 01_analysis when the plot-level random
+# effect was introduced, and is frequently the larger of the two random terms.
+tableS1 <- var_partition %>%
+  mutate(
+    Metric = metric_labels[as.character(metric)],
+    Category = cat_labels[var2cat[as.character(metric)]],
+    Treatment = round(pct_treatment, 1),
+    Year = round(pct_year, 1),
+    Treat_x_Year = round(pct_interaction, 1),
+    Site = round(pct_site, 1),
+    Plot = round(pct_plot, 1),
+    Residual = round(pct_residual, 1),
+    Total = round(Treatment + Year + Treat_x_Year + Site + Plot + Residual, 1)
+  ) %>%
+  dplyr::select(Metric, Category, Treatment, Year, Treat_x_Year, Site, Plot, Residual, Total) %>%
+  arrange(desc(Treatment))
+
+names(tableS1)[names(tableS1) == "Treat_x_Year"] <- paste0("Treatment ", "\u00d7", " Year")
+
+write_csv(tableS1, "outputs/tables/TableS2_Variance_Partitioning.csv")
+
+print(as.data.frame(tableS1))
+```
+
+# Session Info
+
+```{r session-info}
+sessionInfo()
+```

@@ -1,0 +1,10 @@
+Random-effects structure,Effect-size estimator,Elbow position,Elbow set = recommended six,Six highest-ranked = recommended six
+Site only  (1|site),Generalized eta2 (sums of squares),6,Yes,Yes
+Site only  (1|site),Generalized eta2 (variance components),6,Yes,Yes
+Site only  (1|site),Semi-partial R2 (reported),6,Yes,Yes
+Site + plot  (1|site) + (1|site:treatment),Generalized eta2 (sums of squares),10,No,Yes
+Site + plot  (1|site) + (1|site:treatment),Generalized eta2 (variance components),10,No,Yes
+Site + plot  (1|site) + (1|site:treatment),Semi-partial R2 (reported),6,Yes,Yes
+Plot only  (1|plot),Generalized eta2 (sums of squares),5,No,No
+Plot only  (1|plot),Generalized eta2 (variance components),5,No,No
+Plot only  (1|plot),Semi-partial R2 (reported),5,No,Yes

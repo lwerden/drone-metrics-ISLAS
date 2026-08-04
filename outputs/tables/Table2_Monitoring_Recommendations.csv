@@ -1,0 +1,12 @@
+Metric,Category,Effect Size (semi-partial R²),ICC,Min. Sites (RM),First Sig. Year,Endpoint Retention (%),Tier
+Cover > 5 m (%),Cover,0.49,0.63,3,2013,93,Recommended
+Mean height (m),Height,0.47,0.81,3,2013,91,Recommended
+Simpson's index (CHM),Canopy height stratification,0.46,0.42,4,2013,81,Recommended
+Canopy height entropy,Canopy height stratification,0.46,0.48,4,2013,81,Recommended
+Median local SD (5 m),Texture,0.15,0.66,12,2013,97,Recommended
+Median local SD (1 m),Texture,0.12,0.51,10,2019,100,Recommended
+Height SD (m),Height,0.18,0.63,12,2013,78,Supplementary
+Roughness Gini coefficient,Texture,0.21,0.62,12,2013,100,Supplementary
+Median roughness,Texture,0.1,0.41,10,2019,98,Supplementary
+Gini local SD (1 m),Texture,0.19,0.61,12,2013,100,Supplementary
+Gini local SD (5 m),Texture,0.092,0.39,20,2013,100,Supplementary

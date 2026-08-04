@@ -1,0 +1,34 @@
+Metric,Recommended set,Random-effects structure,Denominator df,F,p,Singular fit
+Cover > 5 m (%),Yes,Site only  (1|site),128.8,141.11,3.5e-33,No
+Cover > 5 m (%),Yes,Site + plot  (1|site) + (1|site:treatment),23.2,50.57,3.5e-09,No
+Cover > 5 m (%),Yes,Plot only  (1|plot),34.1,30.62,2.4e-08,No
+Mean height (m),Yes,Site only  (1|site),127.9,202.25,2.4e-40,No
+Mean height (m),Yes,Site + plot  (1|site) + (1|site:treatment),22.8,64.47,4.1e-10,No
+Mean height (m),Yes,Plot only  (1|plot),34.1,22.69,5.4e-07,No
+Canopy height entropy,Yes,Site only  (1|site),129.1,64.78,3.3e-20,No
+Canopy height entropy,Yes,Site + plot  (1|site) + (1|site:treatment),33.8,25.5,1.8e-07,Yes
+Canopy height entropy,Yes,Plot only  (1|plot),33.8,25.5,1.8e-07,No
+Simpson's index (CHM),Yes,Site only  (1|site),129.1,64.75,3.3e-20,No
+Simpson's index (CHM),Yes,Site + plot  (1|site) + (1|site:treatment),33.7,27.08,9.7e-08,Yes
+Simpson's index (CHM),Yes,Plot only  (1|plot),33.7,27.08,9.7e-08,No
+Median local SD (1 m),Yes,Site only  (1|site),128.9,14.46,2.2e-06,No
+Median local SD (1 m),Yes,Site + plot  (1|site) + (1|site:treatment),23.1,7.02,0.0041,No
+Median local SD (1 m),Yes,Plot only  (1|plot),34.2,3.72,0.0345,No
+Median local SD (5 m),Yes,Site only  (1|site),128.8,16.82,3.2e-07,No
+Median local SD (5 m),Yes,Site + plot  (1|site) + (1|site:treatment),23.2,5.85,0.0088,No
+Median local SD (5 m),Yes,Plot only  (1|plot),34.2,3.82,0.0318,No
+Height SD (m),No,Site only  (1|site),128.7,18.08,1.2e-07,No
+Height SD (m),No,Site + plot  (1|site) + (1|site:treatment),22.9,6.38,0.0063,No
+Height SD (m),No,Plot only  (1|plot),34.1,4.75,0.0152,No
+Median roughness,No,Site only  (1|site),129.3,12.73,9.0e-06,No
+Median roughness,No,Site + plot  (1|site) + (1|site:treatment),23,7.33,0.0034,No
+Median roughness,No,Plot only  (1|plot),34.1,4.02,0.0271,No
+Gini local SD (1 m),No,Site only  (1|site),127.9,16.99,2.9e-07,No
+Gini local SD (1 m),No,Site + plot  (1|site) + (1|site:treatment),22.2,5.36,0.0126,No
+Gini local SD (1 m),No,Plot only  (1|plot),34,5.29,0.0100,No
+Roughness Gini coefficient,No,Site only  (1|site),127.7,20.68,1.7e-08,No
+Roughness Gini coefficient,No,Site + plot  (1|site) + (1|site:treatment),22,6.54,0.0059,No
+Roughness Gini coefficient,No,Plot only  (1|plot),34,6.23,0.0050,No
+Gini local SD (5 m),No,Site only  (1|site),129.8,7.65,0.0007,No
+Gini local SD (5 m),No,Site + plot  (1|site) + (1|site:treatment),23.3,3.64,0.0423,No
+Gini local SD (5 m),No,Plot only  (1|plot),34.2,2.8,0.0747,No

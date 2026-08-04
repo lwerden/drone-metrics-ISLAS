@@ -1,0 +1,398 @@
+---
+title: "Drone-Based Monitoring Metrics for Tropical Forest Restoration"
+subtitle: "Part 3: Sensitivity analyses for the supplementary material"
+author: "Leland Werden"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: hide
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(lme4)
+  library(lmerTest)
+  library(partR2)
+  library(conflicted)
+})
+
+conflict_prefer("lmer", "lmerTest")
+conflict_prefer("select", "dplyr")
+conflict_prefer("filter", "dplyr")
+
+set.seed(8675309)
+
+proj <- rprojroot::find_rstudio_root_file()
+dir.create(file.path(proj, "outputs/tables"), showWarnings = FALSE, recursive = TRUE)
+```
+
+This script produces the four sensitivity tables reported in the supplementary material. It
+depends on `scripts/01_analysis.Rmd` having been run, since it reads the selected metric set and
+the analysis data frame from `outputs/analysis_results.rds`.
+
+**Runtime is substantial** — roughly 40 minutes single-threaded, dominated by the bootstrap
+confidence intervals in Section 2 and the composite resampling in Section 3. The iteration
+counts below are those used for the tables in the paper; reduce `N_BOOT` and `N_CLUST` for a faster
+check that reproduces the structure but not the exact interval bounds.
+
+```{r config}
+# Supplementary table numbers.
+#
+# Numbered by order of first citation in the manuscript. Change these four values
+# if the numbering changes; nothing else in this script hard-codes a table number.
+#
+#   S1  vertical corrections           (supplement only, see manuscript)
+#   S2  variance partitioning          (produced by 02_figures.Rmd)
+#   S3  composite ranking sensitivity  (this script)
+#   S4  random-effects sensitivity     (this script)
+#   S5  year-coding sensitivity        (this script)
+#   S6  effect-size estimators         (this script)
+#   S7  LMER results                   (produced by 02_figures.Rmd)
+TAB_COMPOSITE <- "S3"
+TAB_RANDEF    <- "S4"
+TAB_YEAR      <- "S5"
+TAB_ESTIMATOR <- "S6"
+
+N_BOOT  <- 200   # partR2 parametric bootstrap, per metric x specification
+N_CLUST <- 250   # site-level cluster bootstrap, per metric x specification
+N_COMP  <- 250   # composite ranking resamples
+
+res     <- readRDS("outputs/analysis_results.rds")
+metrics <- res$final_selection
+labs    <- res$metric_labels
+six     <- c("coverOver5m", "meanHt", "FHD", "simpson",
+             "median_localSD_1m", "median_localSD_5m")
+
+d0 <- res$df_gps %>%
+  mutate(treat  = factor(treat, levels = c("C", "I", "P")),
+         plotID = factor(paste(site, treat, sep = "_")))
+
+CTRL <- lmerControl(optimizer = "bobyqa", calc.derivs = FALSE)
+
+# The three random-effects structures compared throughout. `plot_nested` is the
+# structure used for the results reported in the paper; the other two are included
+# to show how the results depend on that choice.
+SPECS <- list(
+  site_only   = "%s ~ treat * year_scaled + (1 | site)",
+  plot_nested = "%s ~ treat * year_scaled + (1 | site) + (1 | site:treat)",
+  plot_only   = "%s ~ treat * year_scaled + (1 | plotID)"
+)
+
+SPEC_LAB <- c(site_only   = "Site only  (1|site)",
+              plot_nested = "Site + plot  (1|site) + (1|site:treatment)",
+              plot_only   = "Plot only  (1|plot)")
+
+fit_spec <- function(metric, spec, data = d0) {
+  d <- data %>%
+    mutate(response = .data[[metric]], year_scaled = as.numeric(scale(year))) %>%
+    filter(!is.na(response))
+  m <- tryCatch(
+    suppressWarnings(lmer(as.formula(sprintf(SPECS[[spec]], "response")),
+                          data = d, REML = TRUE, control = CTRL)),
+    error = function(e) NULL)
+  list(mod = m, data = d)
+}
+
+# Generalized eta-squared, reported as a sensitivity measure alongside the
+# semi-partial R-squared used in the paper. See 01_analysis.Rmd for why the latter
+# is preferred.
+gen_eta_sq <- function(mod, term = "treat") {
+  y <- model.response(model.frame(mod))
+  unname(anova(mod)[term, "Sum Sq"] / sum((y - mean(y))^2))
+}
+
+# Component-based eta-squared: every variance source placed on a common scale so
+# that the parts sum to the denominator, in contrast to the sums-of-squares form
+# above.
+eta_components <- function(mod, term = "treat") {
+  a  <- anova(mod); n <- nobs(mod)
+  vc <- as.data.frame(VarCorr(mod))
+  ss_fixed <- setNames(a[["Sum Sq"]], rownames(a))
+  ss_rand  <- sum(vc$vcov[vc$grp != "Residual"]) * n
+  ss_resid <- vc$vcov[vc$grp == "Residual"] * n
+  unname(ss_fixed[term] / (sum(ss_fixed) + ss_rand + ss_resid))
+}
+
+semi_partial_r2 <- function(mod, data, term = "treat") {
+  tryCatch({
+    p <- partR2::partR2(mod, partvars = term, data = data, nboot = NULL)
+    as.numeric(p$R2[p$R2$term == term, "estimate"])
+  }, error = function(e) NA_real_)
+}
+```
+
+# 1. Random-effects structure
+
+Treatment p-values, effect sizes and metric rankings are compared across three random-effects
+structures, to establish whether any of them depends on how the repeated measurement of each
+plot is modelled. All three structures are fitted for every metric.
+
+```{r random-effects-sensitivity}
+grid <- expand_grid(metric = metrics, spec = names(SPECS))
+
+fits <- pmap(grid, function(metric, spec) {
+  f <- fit_spec(metric, spec)
+  if (is.null(f$mod)) return(NULL)
+  a <- anova(f$mod)
+  list(metric = metric, spec = spec, mod = f$mod, data = f$data,
+       singular = isSingular(f$mod),
+       treat_F = a["treat", "F value"], treat_DenDF = a["treat", "DenDF"],
+       treat_p = a["treat", "Pr(>F)"],
+       eta_ss = gen_eta_sq(f$mod), eta_components = eta_components(f$mod),
+       r2_partial = semi_partial_r2(f$mod, f$data))
+})
+names(fits) <- paste(grid$metric, grid$spec, sep = "|")
+fits <- compact(fits)
+
+sens <- map_dfr(fits, function(x)
+  tibble(metric = x$metric, spec = x$spec, singular = x$singular,
+         treat_F = x$treat_F, treat_DenDF = x$treat_DenDF, treat_p = x$treat_p,
+         eta_ss = x$eta_ss, eta_components = x$eta_components,
+         r2_partial = x$r2_partial))
+
+fmt_p <- function(p) ifelse(is.na(p), "--",
+                     ifelse(p < 1e-4, formatC(p, format = "e", digits = 1),
+                            formatC(p, format = "f", digits = 4)))
+
+tabS4 <- sens %>%
+  mutate(Metric = unname(labs[metric]),
+         `Recommended set` = ifelse(metric %in% six, "Yes", "No")) %>%
+  arrange(match(metric, c(six, setdiff(metrics, six))), match(spec, names(SPECS))) %>%
+  transmute(Metric, `Recommended set`,
+            `Random-effects structure` = unname(SPEC_LAB[spec]),
+            `Denominator df` = round(treat_DenDF, 1),
+            F = round(treat_F, 2), p = fmt_p(treat_p),
+            `Singular fit` = ifelse(singular, "Yes", "No"))
+
+write_csv(tabS4, sprintf("outputs/tables/Table%s_random_effects_sensitivity.csv", TAB_RANDEF))
+knitr::kable(tabS4)
+```
+
+# 2. Effect-size estimator
+
+Three definitions of the treatment effect size, each computed from the same fits, with
+confidence intervals from both a parametric and a site-level cluster bootstrap. The cluster
+bootstrap is the more relevant of the two for judging sensitivity to specification, since the
+parametric bootstrap simulates from a model assumed correct.
+
+```{r estimator-bootstrap}
+boot_one <- function(x) {
+  # parametric bootstrap CI for the semi-partial R^2
+  pb <- tryCatch({
+    p <- partR2::partR2(x$mod, partvars = "treat", data = x$data,
+                        nboot = N_BOOT, CI = 0.95)
+    r <- p$R2[p$R2$term == "treat", ]
+    c(as.numeric(r$CI_lower), as.numeric(r$CI_upper))
+  }, error = function(e) c(NA_real_, NA_real_))
+
+  # site-level cluster bootstrap for all three estimators
+  sites <- unique(as.character(x$data$site))
+  cl <- map_dfr(seq_len(N_CLUST), function(b) {
+    ss <- sample(sites, length(sites), replace = TRUE)
+    db <- map_dfr(seq_along(ss), function(i)
+      x$data %>% filter(site == ss[i]) %>% mutate(site = paste0(site, "_", i)))
+    db <- db %>% mutate(year_scaled = as.numeric(scale(year)),
+                        plotID = factor(paste(site, treat, sep = "_")))
+    m <- tryCatch(suppressWarnings(
+      lmer(as.formula(sprintf(SPECS[[x$spec]], "response")), data = db,
+           REML = TRUE, control = CTRL)), error = function(e) NULL)
+    if (is.null(m)) return(tibble(eta = NA_real_, r2 = NA_real_))
+    tibble(eta = tryCatch(gen_eta_sq(m), error = function(e) NA_real_),
+           r2  = semi_partial_r2(m, db))
+  })
+
+  tibble(metric = x$metric, spec = x$spec,
+         r2 = x$r2_partial, r2_lo = pb[1], r2_hi = pb[2],
+         r2_cl_lo = quantile(cl$r2, 0.025, na.rm = TRUE),
+         r2_cl_hi = quantile(cl$r2, 0.975, na.rm = TRUE),
+         eta_ss = x$eta_ss, eta_components = x$eta_components,
+         eta_cl_lo = quantile(cl$eta, 0.025, na.rm = TRUE),
+         eta_cl_hi = quantile(cl$eta, 0.975, na.rm = TRUE))
+}
+
+est <- map_dfr(fits, function(x) { cat("  ", x$metric, x$spec, "\n"); boot_one(x) })
+
+tabS6 <- est %>%
+  mutate(Metric = unname(labs[metric]),
+         `Recommended set` = ifelse(metric %in% six, "Yes", "No")) %>%
+  arrange(match(metric, c(six, setdiff(metrics, six))), match(spec, names(SPECS))) %>%
+  transmute(Metric, `Recommended set`,
+            `Random-effects structure` = unname(SPEC_LAB[spec]),
+            `Semi-partial R2 (reported)` = sprintf("%.3f [%.3f, %.3f]", r2, r2_cl_lo, r2_cl_hi),
+            `Generalized eta2 (sums of squares)` =
+              sprintf("%.3f [%.3f, %.3f]", eta_ss, eta_cl_lo, eta_cl_hi),
+            `Generalized eta2 (variance components)` = round(eta_components, 3))
+
+write_csv(tabS6, sprintf("outputs/tables/Table%s_effect_size_estimators.csv", TAB_ESTIMATOR))
+knitr::kable(tabS6)
+```
+
+# 3. Composite ranking and set selection
+
+Whether the recommended set is recovered under each combination of random-effects structure and
+effect-size estimator. Both composite axes use the same estimator within a combination.
+
+```{r composite-sensitivity}
+# Kneedle / maximum-curvature elbow detection (Satopaa et al. 2011), identical to
+# the implementation in scripts/01_analysis.Rmd section 4.5. Ranks and composite
+# scores are normalized to [0,1] and the elbow is the point of greatest
+# perpendicular distance from the line joining the first and last points.
+kneedle <- function(score) {
+  s      <- sort(score, decreasing = TRUE)
+  rank   <- seq_along(s)
+  x_norm <- (rank - min(rank)) / (max(rank) - min(rank))
+  y_norm <- (s - min(s)) / (max(s) - min(s))
+  x1 <- x_norm[1];         y1 <- y_norm[1]
+  x2 <- x_norm[length(s)]; y2 <- y_norm[length(s)]
+  d  <- abs((y2 - y1) * x_norm - (x2 - x1) * y_norm + x2 * y1 - y2 * x1) /
+        sqrt((y2 - y1)^2 + (x2 - x1)^2)
+  n <- which.max(d)
+  if (is.na(n) || n < 3) n <- 3   # minimum 3 metrics, as in 01_analysis
+  n
+}
+
+loso_cv <- function(metric, spec, estimator) {
+  sites <- unique(as.character(d0$site))
+  v <- map_dbl(sites, function(s) {
+    f <- fit_spec(metric, spec, data = d0 %>% filter(site != s))
+    if (is.null(f$mod)) return(NA_real_)
+    switch(estimator,
+           eta_ss  = tryCatch(gen_eta_sq(f$mod), error = function(e) NA_real_),
+           eta_components = tryCatch(eta_components(f$mod), error = function(e) NA_real_),
+           r2_partial     = semi_partial_r2(f$mod, f$data))
+  })
+  sd(v, na.rm = TRUE) / mean(v, na.rm = TRUE)
+}
+
+combos <- expand_grid(spec = names(SPECS),
+                      estimator = c("eta_ss", "eta_components", "r2_partial"))
+
+comp <- pmap_dfr(combos, function(spec, estimator) {
+  cat("  composite:", spec, estimator, "\n")
+  mag <- map_dbl(metrics, function(m) {
+    k <- fits[[paste(m, spec, sep = "|")]]
+    if (is.null(k)) return(NA_real_)
+    k[[estimator]]
+  })
+  cv  <- map_dbl(metrics, ~ loso_cv(.x, spec, estimator))
+  rescale <- function(v) (v - min(v, na.rm = TRUE)) /
+                         (max(v, na.rm = TRUE) - min(v, na.rm = TRUE))
+  score <- (rescale(mag) + rescale(1 - cv)) / 2
+  n <- kneedle(score)
+  set <- metrics[order(score, decreasing = TRUE)][seq_len(n)]
+  top6 <- metrics[order(score, decreasing = TRUE)][1:6]
+  tibble(spec = spec, estimator = estimator, elbow_n = n,
+         recovers_six = setequal(set, six),
+         top6_matches = setequal(top6, six),
+         set = paste(unname(labs[set]), collapse = "; "))
+})
+
+tabS5 <- comp %>%
+  transmute(`Random-effects structure` = unname(SPEC_LAB[spec]),
+            `Effect-size estimator` = recode(estimator,
+              eta_ss  = "Generalized eta2 (sums of squares)",
+              eta_components = "Generalized eta2 (variance components)",
+              r2_partial     = "Semi-partial R2 (reported)"),
+            `Elbow position` = elbow_n,
+            `Elbow set = recommended six` = ifelse(recovers_six, "Yes", "No"),
+            `Six highest-ranked = recommended six` = ifelse(top6_matches, "Yes", "No"))
+
+write_csv(tabS5, sprintf("outputs/tables/Table%s_composite_ranking_sensitivity.csv", TAB_COMPOSITE))
+knitr::kable(tabS5)
+```
+
+# 4. Year as a categorical factor
+
+Surveys are unevenly spaced, with a six-year interval between the first two and two-year
+intervals thereafter, so the consequences of treating year as a continuous predictor rather than
+as a categorical factor are checked directly. Each metric is fitted under both codings and under
+two random-effects structures.
+
+```{r year-coding-sensitivity}
+FE <- list(continuous  = "treat * year_scaled",
+           categorical = "treat * factor(year)")
+
+yr_grid <- expand_grid(metric = metrics, spec = c("site_only", "plot_nested"),
+                       fe = names(FE))
+
+# Effect size here must be the JOINT contribution of the treatment main effect and
+# its interaction with year, not the main effect alone.
+#
+# partR2(partvars = "treat") is not comparable across the two codings. Under
+# treat * factor(year) the interaction spans all treatment x year cells, so
+# removing the main effect alone leaves the treatment information intact and the
+# semi-partial R^2 evaluates to zero. Under treat * year_scaled the interaction
+# carries only two degrees of freedom and cannot absorb the main effect, so the
+# same call returns a large value. Requesting both terms and reading the combined
+# row gives the total variance attributable to treatment, which means the same
+# thing under either parameterization.
+yr <- pmap_dfr(yr_grid, function(metric, spec, fe) {
+  d <- d0 %>% mutate(response = .data[[metric]],
+                     year_scaled = as.numeric(scale(year)),
+                     year_fac = factor(year)) %>%
+       filter(!is.na(response))
+  re <- if (spec == "site_only") "(1 | site)" else "(1 | site) + (1 | site:treat)"
+  fixed <- if (fe == "continuous") "treat * year_scaled" else "treat * year_fac"
+  f <- as.formula(paste("response ~", fixed, "+", re))
+  m <- tryCatch(suppressWarnings(lmer(f, data = d, REML = TRUE, control = CTRL)),
+                error = function(e) NULL)
+  if (is.null(m)) return(NULL)
+  a <- anova(m)
+  int_row <- grep("^treat:", rownames(a), value = TRUE)
+
+  pv <- if (fe == "continuous") c("treat", "treat:year_scaled") else
+                                c("treat", "treat:year_fac")
+  r2_joint <- tryCatch({
+    p  <- partR2::partR2(m, partvars = pv, data = d, nboot = NULL)
+    tb <- setNames(as.numeric(p$R2$estimate), p$R2$term)
+    unname(tb[paste(pv, collapse = "+")])
+  }, error = function(e) NA_real_)
+
+  tibble(metric = metric, spec = spec, fe = fe,
+         treat_p = a["treat", "Pr(>F)"],
+         int_p = if (length(int_row)) a[int_row[1], "Pr(>F)"] else NA_real_,
+         r2 = r2_joint,
+         AIC_ml = AIC(update(m, REML = FALSE)))
+})
+
+tabS7 <- yr %>%
+  filter(spec == "plot_nested") %>%
+  select(metric, fe, treat_p, int_p, r2, AIC_ml) %>%
+  pivot_wider(names_from = fe, values_from = c(treat_p, int_p, r2, AIC_ml)) %>%
+  mutate(Metric = unname(labs[metric]),
+         `Recommended set` = ifelse(metric %in% six, "Yes", "No"),
+         dAIC = AIC_ml_categorical - AIC_ml_continuous) %>%
+  arrange(match(metric, c(six, setdiff(metrics, six)))) %>%
+  transmute(Metric, `Recommended set`,
+            `p (treatment), year continuous`  = fmt_p(treat_p_continuous),
+            `p (treatment), year categorical` = fmt_p(treat_p_categorical),
+            `p (treatment x year), continuous`  = fmt_p(int_p_continuous),
+            `p (treatment x year), categorical` = fmt_p(int_p_categorical),
+            `Treatment R2 (joint), continuous`  = round(r2_continuous, 3),
+            `Treatment R2 (joint), categorical` = round(r2_categorical, 3),
+            `dAIC (categorical - continuous)` = round(dAIC, 1))
+
+write_csv(tabS7, sprintf("outputs/tables/Table%s_year_coding_sensitivity.csv", TAB_YEAR))
+knitr::kable(tabS7)
+
+cat("\nmetrics for which categorical year is preferred by AIC:",
+    sum(tabS7$`dAIC (categorical - continuous)` < 0, na.rm = TRUE), "of", nrow(tabS7), "\n")
+cat("Spearman correlation of metric ranking, continuous vs categorical:",
+    round(cor(tabS7$`Treatment R2 (joint), continuous`,
+              tabS7$`Treatment R2 (joint), categorical`,
+              method = "spearman", use = "complete.obs"), 3), "\n")
+```
+
+# 5. Session info
+
+```{r session-info}
+sessionInfo()
+```
