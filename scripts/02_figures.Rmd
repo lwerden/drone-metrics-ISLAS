@@ -758,31 +758,22 @@ cat_labels_boot <- make_cat_labels(metric_order_boot, metric_labels, var2cat, ca
 boot_plot_data$metric_label <- factor(cat_labels_boot$labels[boot_plot_data$metric],
                                        levels = cat_labels_boot$labels[metric_order_boot])
 
-# Replication required for each metric, from the simulation in 01_analysis 4.9.
-#
-# The previous version of this panel drew dashed reference lines at the Olejnik
-# and Algina (2003) eta-squared thresholds of 0.01, 0.06 and 0.14. Those are
-# conventions for eta-squared and do not transfer to semi-partial R^2, and no
-# equivalent convention exists for it. Generic reference lines cannot be made
-# accurate here in any case, because power depends on each metric's variance
-# structure as well as its effect size: mean height reaches 80% power at three
-# sites per treatment despite a smaller effect size than the median structure
-# would require, because its high site variance is a block effect that largely
-# cancels from the treatment contrast. Each bar is therefore annotated with the
-# replication that metric actually requires, which is exact rather than
-# approximate and connects this panel to Figure 5b.
-boot_plot_data <- boot_plot_data %>%
-  left_join(min_plots %>% select(metric, n_sites = min_plots_repeated_measures),
-            by = "metric") %>%
-  mutate(n_label = ifelse(is.na(n_sites), NA_character_, paste0(n_sites, " sites")))
+# This panel previously drew dashed reference lines at the Olejnik and Algina
+# (2003) eta-squared thresholds of 0.01, 0.06 and 0.14. Those are conventions for
+# eta-squared, do not transfer to semi-partial R^2, and no equivalent convention
+# exists for it, so they were removed. They were then replaced by a per-bar
+# "N sites" annotation, which has now also been removed: it duplicated the
+# repeated-measures series of Figure 5b value for value across all 11 metrics,
+# and showed only that one design, so Gini local SD (5 m) read as "20 sites" with
+# no indication that no cross-sectional sample size reaches 80% power at all.
+# Replication belongs to Figure 5b, which reports both designs; the caption
+# points there instead.
 
 p_bootstrap <- ggplot(boot_plot_data, aes(x = metric_label, y = eta_sq)) +
   geom_bar(stat = "identity", fill = "#FF69B4", alpha = 0.9) +
   geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), width = 0.3, color = "black") +
-  geom_text(aes(y = ci_upper, label = n_label), hjust = -0.15, size = 3.6,
-            colour = "grey25", na.rm = TRUE) +
   coord_flip(clip = "off") +
-  scale_y_continuous(expand = expansion(mult = c(0.05, 0.18))) +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.08))) +
   labs(x = NULL, y = expression("Treatment effect size (semi-partial " * R^2 * ")"), tag = "b") +
   theme_bw(base_size = 12) +
   theme(
@@ -970,6 +961,15 @@ p_variance_fig5 <- ggplot(var_long_fig5, aes(x = metric_label, y = pct, fill = c
   )
 
 # Panel B: Minimum plots needed
+#
+# Two metrics (Gini local SD at 1 and 5 m) never reach 80% power under a
+# cross-sectional design at any simulated sample size. Those cells are NA, and
+# geom_bar(stat = "identity") drops NA silently: the bars simply vanished, with
+# no label and no gap marker, so the panel could be read as "no plots required"
+# rather than "not achievable". They are now drawn at the edge of the simulated
+# range and labelled "> 25", which states the bound instead of implying it.
+MAX_SIM <- max(min_plots$max_S_simulated, na.rm = TRUE)
+
 plot_min_plots_long <- min_plots %>%
   mutate(
     metric_label = metric_labels[as.character(metric)]
@@ -986,7 +986,10 @@ plot_min_plots_long <- min_plots %>%
       design == "min_plots_repeated_measures" ~ "Repeated measures\n(4 timepoints)"
     ),
     design = factor(design, levels = c("Repeated measures\n(4 timepoints)",
-                                        "Cross-sectional\n(single timepoint)"))
+                                        "Cross-sectional\n(single timepoint)")),
+    unattained = is.na(min_n),
+    plot_n     = ifelse(unattained, MAX_SIM, min_n),
+    lab        = ifelse(unattained, paste0("> ", MAX_SIM), as.character(min_n))
   )
 
 metric_order_power <- min_plots %>%
@@ -1001,18 +1004,17 @@ plot_min_plots_long$metric_label <- factor(
 design_colors <- c("Cross-sectional\n(single timepoint)" = "#80CBC4",
                    "Repeated measures\n(4 timepoints)" = "#00796B")
 
-p_minplots <- ggplot(plot_min_plots_long, aes(x = metric_label, y = min_n, fill = design)) +
+p_minplots <- ggplot(plot_min_plots_long, aes(x = metric_label, y = plot_n, fill = design)) +
   geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7) +
   # Reference lines at 5, 10 and 15 removed: they were tied to the analytic
   # power calculation's scale and no longer mark anything meaningful now that
   # sample sizes come from simulation over a range extending to 25.
-  geom_text(aes(label = min_n, group = design),
+  geom_text(aes(label = lab, group = design),
             position = position_dodge(width = 0.8), hjust = -0.1, size = 3.5, fontface = "bold") +
   coord_flip(clip = "off") +
   scale_fill_manual(values = design_colors, name = "Study design",
                     guide = guide_legend(reverse = TRUE)) +
-  scale_y_continuous(limits = c(0, max(plot_min_plots_long$min_n, na.rm = TRUE) * 1.15),
-                     breaks = seq(0, 60, 10)) +
+  scale_y_continuous(limits = c(0, 30), breaks = seq(0, 30, 10)) +
   labs(x = NULL, y = "Minimum n per treatment (80% power)", tag = "b") +
   theme_bw(base_size = 12) +
   theme(legend.position = "bottom",
