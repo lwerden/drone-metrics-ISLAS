@@ -56,9 +56,9 @@ check that reproduces the structure but not the exact interval bounds.
 #   S5  year-coding sensitivity        (this script)
 #   S6  effect-size estimators         (this script)
 #   S7  LMER results                   (produced by 02_figures.Rmd)
-TAB_COMPOSITE <- "S3"
-TAB_RANDEF    <- "S4"
-TAB_YEAR      <- "S5"
+TAB_COMPOSITE <- "S2"
+TAB_RANDEF    <- "S3"
+TAB_YEAR      <- "S4"
 TAB_ESTIMATOR <- "S6"
 
 N_BOOT  <- 200   # partR2 parametric bootstrap, per metric x specification

@@ -1699,7 +1699,7 @@ tableS1 <- var_partition %>%
 
 names(tableS1)[names(tableS1) == "Treat_x_Year"] <- paste0("Treatment ", "\u00d7", " Year")
 
-write_csv(tableS1, "outputs/tables/TableS2_Variance_Partitioning.csv")
+write_csv(tableS1, "outputs/tables/TableS5_Variance_Partitioning.csv")
 
 print(as.data.frame(tableS1))
 ```
