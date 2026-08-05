@@ -185,7 +185,9 @@ if (nrow(all_surface_data) > 0) {
                                      levels = c("Canopy height", "Cover > 5m", "Roughness", "Canopy height stratification"))
  all_surface_data$year <- factor(all_surface_data$year, levels = c("2013", "2023"))
 
- # Shared theme elements for consistent sizing
+ # Shared theme elements. Point sizes are chosen for the final printed width of
+ # 175 mm: the 16 in canvas is reduced to about 43 percent, so 16 pt here lands
+ # near 7 pt on the page and nothing falls below that.
  base_theme <- theme_minimal(base_size = 12) +
    theme(
      axis.text = element_blank(),
@@ -193,34 +195,39 @@ if (nrow(all_surface_data) > 0) {
      axis.ticks = element_blank(),
      panel.grid = element_blank(),
      panel.spacing = unit(0.2, "lines"),
-     strip.text.x = element_text(size = 14, margin = margin(b = 2)),
-     strip.text.y.left = element_text(size = 14, angle = 0, hjust = 1),
+     strip.text.x = element_text(size = 18, margin = margin(t = 0, b = 1)),
+     strip.text.y.left = element_text(size = 18, angle = 0, hjust = 1),
      strip.placement = "outside",
-     plot.title = element_text(size = 14, face = "bold", hjust = 0.5, margin = margin(b = 2)),
-     plot.tag = element_text(size = 20, face = "bold"),
+     plot.title = element_text(size = 18, face = "bold", hjust = 0.5, margin = margin(t = 8, b = 0)),
+     plot.tag = element_text(size = 22, face = "bold"),
+     # Absolute placement, so the letter sits level with the first title line
+     # without consuming layout space and displacing the maps.
+     plot.tag.position = c(0.02, 0.975),
      legend.position = "bottom",
      legend.direction = "horizontal",
-     legend.key.width = unit(0.8, "cm"),
-     legend.key.height = unit(0.35, "cm"),
-     legend.title = element_text(size = 11, face = "bold", margin = margin(r = 10)),
+     legend.key.width = unit(0.55, "cm"),
+     legend.key.height = unit(0.45, "cm"),
+     legend.title = element_text(size = 17, face = "bold", margin = margin(r = 10)),
      legend.title.position = "left",
-     legend.text = element_text(size = 10),
+     legend.text = element_text(size = 16),
      legend.margin = margin(t = 0),
-     legend.box.margin = margin(t = -5),
-     plot.margin = margin(2, 5, 2, 5)
+     legend.box.margin = margin(t = 0),
+     plot.margin = margin(2, 20, 2, 5)
    )
 
- create_surface_plot <- function(surface_name, fill_scale, panel_tag, show_y_labels = FALSE, add_scale_bar = FALSE) {
+ create_surface_plot <- function(surface_name, fill_scale, panel_tag, show_y_labels = FALSE,
+                                 add_scale_bar = FALSE, display_title = surface_name,
+                                 legend_just = "center") {
    plot_data <- all_surface_data %>% filter(surface == surface_name)
 
    if (surface_name == "Cover > 5m") {
      p <- ggplot(plot_data, aes(x = x_norm, y = y_norm, fill = factor(value))) +
        geom_raster(interpolate = FALSE) +
        scale_fill_manual(values = c("0" = "#e5f5e0", "1" = "#2E7D32"),
-                         labels = c("\u2264 5m", "> 5m"), name = "Cover") +
+                         labels = c("\u2264 5m", "> 5m"), name = "Cover\nheight") +
        guides(fill = guide_legend(title.position = "left",
-                                   keywidth = unit(0.5, "cm"),
-                                   keyheight = unit(0.5, "cm")))
+                                   keywidth = unit(0.6, "cm"),
+                                   keyheight = unit(0.6, "cm")))
    } else if (surface_name == "Canopy height stratification") {
      strata_colors <- c("1" = "#FFF3E0", "2" = "#FFE0B2", "3" = "#FFB74D",
                         "4" = "#F57C00", "5" = "#E65100", "6" = "#BF360C")
@@ -228,65 +235,84 @@ if (nrow(all_surface_data) > 0) {
                         "4" = "10-20m", "5" = "20-30m", "6" = ">30m")
      p <- ggplot(plot_data, aes(x = x_norm, y = y_norm, fill = factor(value))) +
        geom_raster(interpolate = FALSE) +
-       scale_fill_manual(values = strata_colors, labels = strata_labels, name = "Height\nstratum") +
-       guides(fill = guide_legend(title.position = "left", nrow = 2, byrow = TRUE,
-                                   keywidth = unit(0.4, "cm"),
-                                   keyheight = unit(0.4, "cm")))
+       scale_fill_manual(values = strata_colors, labels = strata_labels, name = "Stratum") +
+       guides(fill = guide_legend(title.position = "left", nrow = 3, byrow = TRUE,
+                                   keywidth = unit(0.5, "cm"),
+                                   keyheight = unit(0.5, "cm")))
    } else {
      p <- ggplot(plot_data, aes(x = x_norm, y = y_norm, fill = value)) +
        geom_raster(interpolate = TRUE) + fill_scale
    }
 
+   # Every panel title occupies two lines, so that wrapping the stratification
+   # title does not push that panel's maps below the other three. The pad line is
+   # a non-breaking space; a plain space can be trimmed, collapsing the line.
+   title_text <- if (display_title == "Canopy height stratification") {
+     "Canopy height\nstratification"
+   } else {
+     paste0(display_title, "\n\u00a0")
+   }
+
    p <- p +
      facet_grid(treatment ~ year, switch = "y") +
      coord_fixed(ratio = 1, expand = FALSE) +
-     labs(title = surface_name, tag = panel_tag) +
-     base_theme
+     labs(title = title_text, tag = panel_tag) +
+     base_theme +
+     theme(legend.justification = legend_just)
 
    if (!show_y_labels) {
      p <- p + theme(strip.text.y.left = element_blank())
    }
 
+   # Scale bar in the lower-left facet, dark on the pale end of the height ramp.
    if (add_scale_bar) {
      p <- p +
-       geom_segment(data = data.frame(x_pos = 0.92, y_start = 0.1, y_end = 0.9,
+       geom_segment(data = data.frame(x_pos = 0.07, y_start = 0.1, y_end = 0.9,
                                       treatment = factor("Natural regeneration", levels = levels(plot_data$treatment)),
-                                      year = factor("2023", levels = levels(plot_data$year))),
+                                      year = factor("2013", levels = levels(plot_data$year))),
                     aes(x = x_pos, xend = x_pos, y = y_start, yend = y_end),
-                    color = "white", linewidth = 2.5, arrow = arrow(ends = "both", length = unit(0.15, "cm")),
+                    color = "grey15", linewidth = 1.8, arrow = arrow(ends = "both", length = unit(0.15, "cm")),
                     inherit.aes = FALSE) +
-       geom_text(data = data.frame(text_x = 0.85, text_y = 0.5,
+       geom_text(data = data.frame(text_x = 0.115, text_y = 0.5,
                                    treatment = factor("Natural regeneration", levels = levels(plot_data$treatment)),
-                                   year = factor("2023", levels = levels(plot_data$year))),
-                 aes(x = text_x, y = text_y), label = "50 m", color = "white", size = 5, fontface = "bold",
-                 hjust = 1, vjust = 0.5, inherit.aes = FALSE)
+                                   year = factor("2013", levels = levels(plot_data$year))),
+                 aes(x = text_x, y = text_y), label = "50 m", color = "grey15", size = 5.7, fontface = "bold",
+                 hjust = 0, vjust = 0.5, inherit.aes = FALSE)
    }
    return(p)
  }
 
  rough_max <- quantile(all_surface_data$value[all_surface_data$surface == "Roughness"], 0.99, na.rm = TRUE)
 
+ # Panel a carries the treatment labels, so its plot region starts further right
+ # and its letter needs a larger x to sit at the same offset from the maps as the
+ # letters in b, c and d.
  p_ht <- create_surface_plot("Canopy height",
    scale_fill_gradientn(colors = c("#EFEBE9", "#D7CCC8", "#A1887F", "#795548", "#5D4037", "#4E342E"),
                         name = "Height (m)", limits = c(0, 30),
                         breaks = c(0, 10, 20, 30), na.value = "grey90"),
-   panel_tag = "a", show_y_labels = TRUE) +
-   theme(plot.tag.position = c(0.33, 0.98))
+   panel_tag = "a", show_y_labels = TRUE, add_scale_bar = TRUE,
+   legend_just = "left") +
+   theme(plot.tag.position = c(0.474, 0.975))
 
  p_strata <- create_surface_plot("Canopy height stratification", NULL,
    panel_tag = "b", show_y_labels = FALSE)
 
- p_cov <- create_surface_plot("Cover > 5m", NULL, panel_tag = "c", show_y_labels = FALSE)
+ p_cov <- create_surface_plot("Cover > 5m", NULL, panel_tag = "c", show_y_labels = FALSE,
+   display_title = "Cover", legend_just = "left")
 
  p_rgh <- create_surface_plot("Roughness",
    scale_fill_gradientn(colors = c("#F3E5F5", "#CE93D8", "#AB47BC", "#8E24AA", "#6A1B9A", "#4A148C"),
                         name = "Roughness (m)", limits = c(0, rough_max),
                         breaks = scales::breaks_pretty(n = 4), na.value = "grey90"),
-   panel_tag = "d", show_y_labels = FALSE, add_scale_bar = TRUE)
+   panel_tag = "d", show_y_labels = FALSE, display_title = "Texture")
 
  fig1 <- wrap_plots(p_ht, p_strata, p_cov, p_rgh, nrow = 1)
 
- ggsave("outputs/figures/Figure1_Structural_Surfaces.png", fig1, width = 16, height = 6.2, dpi = 300, bg = "white")
+ # The panel block is limited by width, not height, so any surplus height becomes
+ # a gap between the titles and the year strip rather than larger maps. At 6.6 in
+ # that gap is 0.05 in on the printed page, against a 0.03 in floor.
+ ggsave("outputs/figures/Figure1_Structural_Surfaces.png", fig1, width = 16, height = 6.6, dpi = 300, bg = "white")
  print(fig1)
  cat("-> Figure 1 saved\n")
 }
