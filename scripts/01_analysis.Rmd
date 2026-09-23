@@ -355,10 +355,12 @@ fit_lmer_with_contrasts <- function(data, metrics) {
 
    cat("(n=", nrow(d_work), ") ", sep = "")
 
-   # Fit model. A singular fit here means the plot-level variance component is
-   # estimated at zero, i.e. between-plot variation within a site is negligible
-   # relative to residual variation. That is an interpretable result rather than
-   # a failure, so it is recorded and the fit retained.
+   # Fit model. A singular fit here means one of the two variance components,
+   # site or plot within site, is estimated at zero. For canopy height entropy
+   # and Simpson's index it is the site component: all grouping variation lies
+   # between plots within a site, and the model reduces to a plot-only
+   # intercept. That is an interpretable result rather than a failure, so it is
+   # recorded and the fit retained.
    lmer_fit <- tryCatch(
      suppressWarnings(lmer(fml("response"), data = d_work, REML = TRUE,
                            control = LMER_CTRL)),

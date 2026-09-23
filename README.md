@@ -56,5 +56,5 @@ July 2013 and February 2019, 2021, and 2023.
 
 Earlier processing stages are not included. Raw drone imagery is several terabytes and is
 available from the authors on request; vertical correction, outlier masking, gap-filling, and
-resampling to a common 0.2 m resolution are described in the manuscript Methods. The models
+resampling to a common 0.2 m resolution are described in the manuscript Methods. Upper-tail masking was applied to 20 of the 290 models only (sites LL and MM, with thresholds of 15–26 m set for each model and listed in Supplementary Table S1); no global height cap was applied. The models
 deposited here are the corrected, standardized surfaces used throughout the analysis.
