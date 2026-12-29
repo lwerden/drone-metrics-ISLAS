@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this code or data, please cite the paper."
+title: "Code and data for: Identifying ecologically relevant structural metrics from consumer-grade drone imagery for monitoring long-term forest recovery"
+authors:
+  - family-names: Zahawi
+    given-names: Rakan A.
+  - family-names: Werden
+    given-names: Leland K.
+repository-code: "https://github.com/lwerden/drone-metrics-ISLAS"
+license: MIT
+preferred-citation:
+  type: article
+  title: "Identifying ecologically relevant structural metrics from consumer-grade drone imagery for monitoring long-term forest recovery"
+  authors:
+    - family-names: Zahawi
+      given-names: Rakan A.
+    - family-names: Werden
+      given-names: Leland K.
+  journal: "Ecological Informatics"
+  volume: 100
+  start: 104208
+  year: 2026
+  month: 12
+  doi: 10.1016/j.ecoinf.2026.104208
