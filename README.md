@@ -1,6 +1,7 @@
 # Identifying ecologically relevant structural metrics from consumer-grade drone imagery for monitoring long-term forest recovery
 
-Code and data for Zahawi and Werden (in review).
+Code and data for Zahawi and Werden (2026), published in *Ecological Informatics*:
+<https://doi.org/10.1016/j.ecoinf.2026.104208>
 
 A decade of repeat drone surveys (2013–2023) across a long-term forest restoration experiment in
 southern Costa Rica (13 sites; natural regeneration, applied nucleation, and plantation
@@ -56,5 +57,23 @@ July 2013 and February 2019, 2021, and 2023.
 
 Earlier processing stages are not included. Raw drone imagery is several terabytes and is
 available from the authors on request; vertical correction, outlier masking, gap-filling, and
-resampling to a common 0.2 m resolution are described in the manuscript Methods. Upper-tail masking was applied to 20 of the 290 models only (sites LL and MM, with thresholds of 15–26 m set for each model and listed in Supplementary Table S1); no global height cap was applied. The models
+resampling to a common 0.2 m resolution are described in the Methods of the paper. Upper-tail masking was applied to 20 of the 290 models only (sites LL and MM, with thresholds of 15–26 m set for each model and listed in Supplementary Table S1); no global height cap was applied. The models
 deposited here are the corrected, standardized surfaces used throughout the analysis.
+
+## Citation
+
+If you use this code or data, please cite the paper:
+
+> Zahawi, R. A., & Werden, L. K. (2026). Identifying ecologically relevant structural metrics from consumer-grade drone imagery for monitoring long-term forest recovery. *Ecological Informatics*, 100, 104208. <https://doi.org/10.1016/j.ecoinf.2026.104208>
+
+```bibtex
+@article{zahawi_werden_2026,
+  author  = {Zahawi, Rakan A. and Werden, Leland K.},
+  title   = {Identifying ecologically relevant structural metrics from consumer-grade drone imagery for monitoring long-term forest recovery},
+  journal = {Ecological Informatics},
+  volume  = {100},
+  pages   = {104208},
+  year    = {2026},
+  doi     = {10.1016/j.ecoinf.2026.104208}
+}
+```
