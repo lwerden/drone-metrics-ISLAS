@@ -7,7 +7,7 @@ authors:
   - family-names: Werden
     given-names: Leland K.
 repository-code: "https://github.com/lwerden/drone-metrics-ISLAS"
-license: MIT
+license-url: "https://github.com/lwerden/drone-metrics-ISLAS/blob/main/LICENSE"
 preferred-citation:
   type: article
   title: "Identifying ecologically relevant structural metrics from consumer-grade drone imagery for monitoring long-term forest recovery"
